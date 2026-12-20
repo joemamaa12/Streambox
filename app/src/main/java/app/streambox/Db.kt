@@ -32,7 +32,7 @@ class Ch(
     var fav: Boolean,
     val ua: String?,
     val ref: String?,
-    /** One of the five simple sections ("News", "Sports", ...), worked out once when the channel was loaded. */
+    /** One of the simple sections ("Local", "News", "Sports", ...), worked out once when the channel was loaded. */
     val simple: String = "",
 ) {
     var now: Prog? = null
@@ -48,7 +48,7 @@ sealed class Filter {
     /** Channels watched lately, most recent first. */
     object Recent : Filter()
     class InCat(val id: String) : Filter()
-    /** One of the five simple live sections. */
+    /** One of the simple live sections. */
     class Simple(val name: String) : Filter()
     class Search(val q: String) : Filter()
 }
@@ -58,7 +58,7 @@ sealed class Filter {
  * Lists read it one page at a time. A re-sync writes a new "generation" next to the old
  * rows and swaps when it finishes, so a failed download never wipes what you had.
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 4) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 5) {
 
     @Volatile private var chGen = 0L
     @Volatile private var epgGen = 0L
@@ -106,21 +106,26 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 4) {
         if (old < 2) createVod(db)
         if (old < 3) createRecents(db)
         if (old < 4) {
-            // Channels loaded by an older version get sorted into the simple sections once, right here.
             db.execSQL("ALTER TABLE channels ADD COLUMN simple TEXT NOT NULL DEFAULT ''")
             db.execSQL("CREATE INDEX ch_simple_num ON channels(simple, num)")
-            val catNames = HashMap<String, String>()
-            db.rawQuery("SELECT id, name FROM categories", null).use { while (it.moveToNext()) catNames[it.getString(0)] = it.getString(1) }
-            val st = db.compileStatement("UPDATE channels SET simple=? WHERE id=?")
-            db.rawQuery("SELECT id, name, cat FROM channels", null).use {
-                while (it.moveToNext()) {
-                    st.bindString(1, Sections.of(it.getString(1), catNames[it.getString(2)] ?: it.getString(2)))
-                    st.bindLong(2, it.getLong(0))
-                    st.executeUpdateDelete()
-                }
-            }
-            st.close()
         }
+        // Version 4 introduced the simple sections and version 5 added "Local": channels loaded by an
+        // older version are sorted (again) once, right here, so nothing has to be reloaded.
+        if (old < 5) resort(db)
+    }
+
+    private fun resort(db: SQLiteDatabase) {
+        val catNames = HashMap<String, String>()
+        db.rawQuery("SELECT id, name FROM categories", null).use { while (it.moveToNext()) catNames[it.getString(0)] = it.getString(1) }
+        val st = db.compileStatement("UPDATE channels SET simple=? WHERE id=?")
+        db.rawQuery("SELECT id, name, cat FROM channels", null).use {
+            while (it.moveToNext()) {
+                st.bindString(1, Sections.of(it.getString(1), catNames[it.getString(2)] ?: it.getString(2)))
+                st.bindLong(2, it.getLong(0))
+                st.executeUpdateDelete()
+            }
+        }
+        st.close()
     }
 
     override fun onOpen(db: SQLiteDatabase) {

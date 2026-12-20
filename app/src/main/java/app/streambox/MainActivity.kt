@@ -749,7 +749,7 @@ class MainActivity : ComponentActivity() {
 
     /** Re-reads sections and the channel list from the database (after start-up or a sync). */
     private suspend fun reloadLists() {
-        // Five plain sections instead of the provider's hundreds of packs.
+        // A handful of plain sections instead of the provider's hundreds of packs.
         val counts = io { db.sectionCounts() }
         groups = listOf(Group(ALL, Filter.All), Group(FAV, Filter.Fav), Group(RECENT, Filter.Recent)) +
             Sections.ALL.filter { (counts[it] ?: 0) > 0 }.map { Group(it, Filter.Simple(it)) }

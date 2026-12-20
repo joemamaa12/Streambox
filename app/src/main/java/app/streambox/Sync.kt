@@ -156,11 +156,11 @@ class Account(val hosts: List<String>, val user: String, val pass: String, val h
 }
 
 /**
- * Sorts a channel into one of five plain sections from its name and the provider's pack name.
+ * Sorts a channel into one of six plain sections from its name and the provider's pack name.
  * Done once, when channels are loaded, so the guide never has to think about it again.
  */
 object Sections {
-    val ALL = listOf("News", "Sports", "Movies", "Kids", "Entertainment")
+    val ALL = listOf("Local", "News", "Sports", "Movies", "Kids", "Entertainment")
 
     // Whole words (short names that would otherwise match inside other words) and plain fragments.
     private val KIDS = Regex("""\b(kids?|nick|jr|junior|toons?|baby|disney|boomerang|cbeebies|cbbc)\b|cartoon|nickelodeon|toonami|infantil""")
@@ -168,9 +168,18 @@ object Sections {
     private val NEWS = Regex("""\b(cnn|msnbc|cnbc|hln|oan|newsmax|bloomberg|weather|cspan|c-span|euronews)\b|news|noticias|jazeera""")
     private val MOVIES = Regex("""\b(hbo|tcm|mgm|epix|starz|encore|cine|amc)\b|movie|cinema|cinemax|film|showtime|flix""")
 
+    // Local stations: the word itself, Seattle-area place names and station names, a network followed by its
+    // channel number ("FOX 13", "ABC 7"), or a broadcast call sign with its suffix ("KXLY-TV").
+    private val LOCAL = Regex(
+        """\blocals?\b|seattle|tacoma|northwest|puget|\bpnw\b|spokane|everett|bellevue|olympia|""" +
+            """\b(komo|kiro|kcpq|kcts|kstw|kzjo|kunp|q13)\b|\bking ?5\b|\bkong ?(tv|6|16)\b|""" +
+            """\b(abc|nbc|cbs|fox|cw|pbs|ion|mynetwork|telemundo|univision)[ -]?\d{1,2}\b|\b[kw][a-z]{3}-(tv|dt|hd|ld|cd)\b"""
+    )
+
     private fun match(t: String): String? = when {
         KIDS.containsMatchIn(t) -> "Kids"
-        SPORTS.containsMatchIn(t) -> "Sports"
+        SPORTS.containsMatchIn(t) -> "Sports"            // regional sports networks stay under Sports
+        LOCAL.containsMatchIn(t) -> "Local"              // local beats News: "FOX 13 Seattle News" is a local station
         NEWS.containsMatchIn(t) -> "News"
         MOVIES.containsMatchIn(t) -> "Movies"
         else -> null
