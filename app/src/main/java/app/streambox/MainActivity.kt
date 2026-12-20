@@ -108,7 +108,12 @@ class MainActivity : ComponentActivity() {
     private var gridMinutes = 180
 
     // --- movies and series
-    private class VodNow(val key: String, val title: String, val icon: String)
+    /** The series an episode belongs to: its full episode list in order, and where this episode sits in it. */
+    private class SeriesCtx(val sid: Int, val name: String, val icon: String, val eps: List<Sync.Episode>, val index: Int)
+    private class VodNow(val key: String, val title: String, val icon: String, val sid: Int, var series: SeriesCtx?)
+    private var nextIn = 0
+    private lateinit var nextBox: View
+    internal val playingKey get() = vodNow?.key
     private var mode = HOME                          // the page that is open
     private var vodNow: VodNow? = null
 
@@ -225,6 +230,8 @@ class MainActivity : ComponentActivity() {
         groupsRv = findViewById(R.id.groups)
         channelsRv = findViewById(R.id.channels)
         rowsRv = findViewById(R.id.rows)
+        nextBox = findViewById(R.id.nextBox)
+        nextBox.setOnClickListener { playNext() }
         touch = findViewById(R.id.touch)
         playerView = findViewById(R.id.player)
         searchBox = findViewById(R.id.search)
@@ -293,7 +300,7 @@ class MainActivity : ComponentActivity() {
             this,
             onStatus = { msg, sticky -> if (msg == null) status.visibility = View.GONE else say(msg, sticky) },
             onPlaying = { playing -> root.keepScreenOn = playing },
-            onEnded = { vodNow?.let { v -> lifecycleScope.launch { io { db.clearResume(v.key) }; exitVod(save = false) } } },
+            onEnded = { vodEnded() },
         )
         playerView.player = engine.player
         playerView.setShowNextButton(false)
@@ -302,6 +309,7 @@ class MainActivity : ComponentActivity() {
 
         onBackPressedDispatcher.addCallback(this) {
             when {
+                nextBox.visibility == View.VISIBLE -> exitVod(save = false)          // Back on the "next episode" card: stop here
                 vodNow != null && panel.visibility != View.VISIBLE -> exitVod(save = true)
                 // Browsing with something playing: Back returns to the picture.
                 panel.visibility == View.VISIBLE && engine.active -> { hidePanel(); current?.let { showBanner(it, it.now, it.next) } }
@@ -357,6 +365,14 @@ class MainActivity : ComponentActivity() {
     // ---------------------------------------------------------------- remote / keys
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        if (e.action == KeyEvent.ACTION_DOWN && nextBox.visibility == View.VISIBLE && e.keyCode != KeyEvent.KEYCODE_BACK) {
+            // The "next episode" card is up: OK starts it now, every other key just waits with it.
+            when (e.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_NEXT -> if (e.repeatCount == 0) playNext()
+            }
+            return true
+        }
         if (e.action == KeyEvent.ACTION_DOWN && vodNow != null && panel.visibility != View.VISIBLE) {
             // Watching a film or episode: Left/Right skip, OK pauses, Back returns to the list.
             when (e.keyCode) {
@@ -725,7 +741,7 @@ class MainActivity : ComponentActivity() {
                 when (val c = h.card) {
                     is Card.Live -> play(c.ch, -1)
                     is Card.Title -> openVod(c.v)
-                    is Card.Cont -> playVod(c.r.key, c.r.title, c.r.icon, c.r.pos)
+                    is Card.Cont -> playVod(c.r.key, c.r.title, c.r.icon, c.r.pos, sid = c.r.sid)
                     is Card.Action -> c.run()
                     null -> {}
                 }
@@ -1223,7 +1239,7 @@ class MainActivity : ComponentActivity() {
                     val key = "series/${e.id}.${e.ext}"
                     d.dismiss()
                     val r = marks["series/${e.id}"]
-                    playVod(r?.key ?: key, "${v.name} · S${e.season} E${e.num}", v.icon, r?.pos ?: 0)
+                    playVod(r?.key ?: key, "${v.name} · S${e.season} E${e.num}", v.icon, r?.pos ?: 0, sid = v.sid, series = SeriesCtx(v.sid, v.name, v.icon, eps, i))
                 }
                 if (eps.isEmpty()) meta.text = "The provider lists no episodes for this series."
                 list.requestFocus()
@@ -1233,10 +1249,12 @@ class MainActivity : ComponentActivity() {
         if (v.kind == 1) play.requestFocus()
     }
 
-    private fun playVod(key: String, title: String, icon: String, startAt: Long) {
+    private fun playVod(key: String, title: String, icon: String, startAt: Long, sid: Int = 0, series: SeriesCtx? = null) {
         val a = Account.load(prefs) ?: return
         saveVodPos()
-        vodNow = VodNow(key, title, icon)
+        hideNext()
+        val now = VodNow(key, title, icon, sid, series)
+        vodNow = now
         engine.play(Playback(a.hosts.map { a.vod(it, key) }, live = false, hls = false, guessHls = false, ua = null, ref = null, label = title, startAt = startAt))
         hidePanel()
         banner.visibility = View.GONE
@@ -1245,6 +1263,62 @@ class MainActivity : ComponentActivity() {
         playerView.showController()
         ui.removeCallbacks(savePos)
         ui.postDelayed(savePos, 10_000)
+        // Started from "Continue watching": the episode list isn't known yet, so fetch it quietly for "next episode".
+        if (series == null && sid > 0 && key.startsWith("series/")) lifecycleScope.launch {
+            val info = runCatching { io { Sync.seriesInfo(a, sid) } }.getOrNull() ?: return@launch
+            val epId = key.substringAfter('/').substringBeforeLast('.').toIntOrNull()
+            val i = info.episodes.indexOfFirst { it.id == epId }
+            if (i >= 0 && vodNow === now) now.series = SeriesCtx(sid, title.substringBefore(" · S"), icon, info.episodes, i)
+        }
+    }
+
+    // ---------------------------------------------------------------- next episode
+
+    private val countdown = object : Runnable {
+        override fun run() {
+            if (nextBox.visibility != View.VISIBLE) return
+            if (nextIn <= 0) { playNext(); return }
+            findViewById<TextView>(R.id.nextHint).text = "Starts in $nextIn s  ·  OK to play now  ·  Back to stop"
+            nextIn--
+            ui.postDelayed(this, 1000)
+        }
+    }
+
+    /** An episode or film reached its end. With another episode after it, offer that; otherwise go back to the list. */
+    internal fun vodEnded() {
+        val v = vodNow ?: return
+        lifecycleScope.launch {
+            io { db.clearResume(v.key) }
+            if (vodNow !== v) return@launch
+            val s = v.series
+            val next = s?.eps?.getOrNull(s.index + 1)
+            if (s == null || next == null || !prefs.getBoolean("autoplay", true)) { exitVod(save = false); return@launch }
+            ui.removeCallbacks(savePos)
+            playerView.hideController()
+            findViewById<TextView>(R.id.nextTitle).text = "S${next.season} · E${next.num}   ${next.title}".trim()
+            nextBox.visibility = View.VISIBLE
+            nextIn = 10
+            ui.removeCallbacks(countdown)
+            ui.post(countdown)
+        }
+    }
+
+    private fun hideNext() {
+        ui.removeCallbacks(countdown)
+        nextBox.visibility = View.GONE
+    }
+
+    private fun playNext() {
+        val v = vodNow ?: return
+        val s = v.series ?: return
+        val e = s.eps.getOrNull(s.index + 1) ?: return
+        hideNext()
+        lifecycleScope.launch {
+            // If that episode was started before, carry on from where it was left.
+            val r = io { db.resumes("series/${e.id}.", 1).firstOrNull() }
+            playVod(r?.key ?: "series/${e.id}.${e.ext}", "${s.name} · S${e.season} E${e.num}", s.icon, r?.pos ?: 0, sid = s.sid,
+                series = SeriesCtx(s.sid, s.name, s.icon, s.eps, s.index + 1))
+        }
     }
 
     /** Remembers where you are, or forgets the title once you are within the last 5%. */
@@ -1254,10 +1328,11 @@ class MainActivity : ComponentActivity() {
         val dur = engine.player.duration
         if (pos <= 5_000 || dur <= 0) return
         val done = pos > dur * 95 / 100
-        lifecycleScope.launch { io { if (done) db.clearResume(v.key) else db.saveResume(v.key, v.title, v.icon, pos, dur) } }
+        lifecycleScope.launch { io { if (done) db.clearResume(v.key) else db.saveResume(v.key, v.title, v.icon, pos, dur, v.sid) } }
     }
 
     private fun endVodUi() {
+        hideNext()
         vodNow = null
         ui.removeCallbacks(savePos)
         playerView.useController = false
@@ -1370,6 +1445,8 @@ class MainActivity : ComponentActivity() {
         val m3u = v.findViewById<EditText>(R.id.m3uUrl)
         val epgUrl = v.findViewById<EditText>(R.id.epgUrl)
         val ua = v.findViewById<EditText>(R.id.ua)
+        val autoplay = v.findViewById<CheckBox>(R.id.autoplay)
+        autoplay.isChecked = prefs.getBoolean("autoplay", true)
         val info = v.findViewById<TextView>(R.id.info)
 
         val hosts = (prefs.getString("x_hosts", "") ?: "").split('\n').filter { it.isNotBlank() }
@@ -1396,7 +1473,7 @@ class MainActivity : ComponentActivity() {
             val agent = ua.text.toString().trim()
             Net.userAgent = agent.ifEmpty { Net.DEFAULT_UA }
             val e = epgUrl.text.toString().trim()
-            prefs.edit().putString("ua", agent).putString("epg_url", e).putBoolean("x_hls", xHls.isChecked).apply()
+            prefs.edit().putString("ua", agent).putString("epg_url", e).putBoolean("x_hls", xHls.isChecked).putBoolean("autoplay", autoplay.isChecked).apply()
         }
         fun link(e: EditText): String? {
             val s = e.text.toString().trim()

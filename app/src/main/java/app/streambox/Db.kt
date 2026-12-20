@@ -14,7 +14,9 @@ class Cat(val id: String, val name: String, var enabled: Boolean)
 class Vod(val id: Long, val kind: Int, val sid: Int, val name: String, val cat: String, val icon: String, val ext: String, val rating: String, val year: String)
 
 /** Where you stopped in a film or episode. [key] is "movie/<id>.<ext>" or "series/<episode id>.<ext>". */
-class Resume(val key: String, val title: String, val icon: String, val pos: Long, val dur: Long)
+class Resume(val key: String, val title: String, val icon: String, val pos: Long, val dur: Long,
+    /** For an episode: the provider's id of its series, so the next episode can be found. 0 for films. */
+    val sid: Int = 0)
 
 class Ch(
     val id: Long,
@@ -58,7 +60,7 @@ sealed class Filter {
  * Lists read it one page at a time. A re-sync writes a new "generation" next to the old
  * rows and swaps when it finishes, so a failed download never wipes what you had.
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 7) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 8) {
 
     @Volatile private var chGen = 0L
     @Volatile private var epgGen = 0L
@@ -99,20 +101,28 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 7) {
         )
         db.execSQL("CREATE INDEX vod_cat_num ON vod(kind, cat, num)")
         db.execSQL("CREATE INDEX vod_num ON vod(kind, num)")
-        db.execSQL("CREATE TABLE resume(key TEXT PRIMARY KEY, title TEXT NOT NULL, icon TEXT NOT NULL, pos INTEGER NOT NULL, dur INTEGER NOT NULL, updated INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE resume(key TEXT PRIMARY KEY, title TEXT NOT NULL, icon TEXT NOT NULL, pos INTEGER NOT NULL, dur INTEGER NOT NULL, updated INTEGER NOT NULL, sid INTEGER NOT NULL DEFAULT 0)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) createVod(db)
         if (old < 3) createRecents(db)
-        if (old < 4) {
+        if (!hasColumn(db, "channels", "simple")) {
             db.execSQL("ALTER TABLE channels ADD COLUMN simple TEXT NOT NULL DEFAULT ''")
-            db.execSQL("CREATE INDEX ch_simple_num ON channels(simple, num)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS ch_simple_num ON channels(simple, num)")
         }
         // Version 4 introduced the simple sections, 5 added "Local", 6 and 7 narrowed Local to the Seattle line-up:
         // channels loaded by an older version are sorted (again) once, right here, so nothing has to be reloaded.
         if (old < 7) resort(db)
+        if (!hasColumn(db, "resume", "sid")) db.execSQL("ALTER TABLE resume ADD COLUMN sid INTEGER NOT NULL DEFAULT 0")
     }
+
+    private fun hasColumn(db: SQLiteDatabase, table: String, column: String): Boolean =
+        db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            var found = false
+            while (c.moveToNext()) if (c.getString(1) == column) found = true
+            found
+        }
 
     private fun resort(db: SQLiteDatabase) {
         val catNames = HashMap<String, String>()
@@ -588,10 +598,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 7) {
 
     // ------------------------------------------------------------------ resume points
 
-    fun saveResume(key: String, title: String, icon: String, pos: Long, dur: Long) {
+    fun saveResume(key: String, title: String, icon: String, pos: Long, dur: Long, sid: Int = 0) {
         writableDatabase.execSQL(
-            "INSERT OR REPLACE INTO resume(key,title,icon,pos,dur,updated) VALUES(?,?,?,?,?,?)",
-            arrayOf<Any>(key, title, icon, pos, dur, System.currentTimeMillis())
+            "INSERT OR REPLACE INTO resume(key,title,icon,pos,dur,updated,sid) VALUES(?,?,?,?,?,?,?)",
+            arrayOf<Any>(key, title, icon, pos, dur, System.currentTimeMillis(), sid)
         )
     }
 
@@ -601,8 +611,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 7) {
     fun resumes(prefix: String, limit: Int): List<Resume> {
         val out = ArrayList<Resume>()
         readableDatabase.rawQuery(
-            "SELECT key,title,icon,pos,dur FROM resume WHERE key LIKE ? ORDER BY updated DESC LIMIT $limit", arrayOf("$prefix%")
-        ).use { while (it.moveToNext()) out.add(Resume(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4))) }
+            "SELECT key,title,icon,pos,dur,sid FROM resume WHERE key LIKE ? ORDER BY updated DESC LIMIT $limit", arrayOf("$prefix%")
+        ).use { while (it.moveToNext()) out.add(Resume(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4), it.getInt(5))) }
         return out
     }
 }

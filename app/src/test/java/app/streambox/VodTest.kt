@@ -109,7 +109,7 @@ class VodTest {
         assertEquals("$host/movie/u/p/500002.mkv", acct.vod(host, "movie/500002.mkv")); assertEquals("$host/series/u/p/7001.mp4", acct.vod(host, "series/7001.mp4"))
 
         // ---- resume points
-        db.saveResume("series/7002.mp4", "Show 1 · S1 E2", "", 600_000, 2_580_000)
+        db.saveResume("series/7002.mp4", "Show 1 · S1 E2", "", 600_000, 2_580_000, sid = 1)
         db.saveResume("movie/500002.mkv", "Film number 2", "http://img.example/f2.jpg", 1_234_000, 5_400_000)
         assertEquals(1, db.resumes("movie/", 10).size); assertEquals(1_234_000, db.resumes("movie/500002.mkv", 1)[0].pos)
 
@@ -232,9 +232,52 @@ class VodTest {
         val eps = ShadowAlertDialog.getLatestAlertDialog()!!.findViewById<ListView>(R.id.episodes)
         assertEquals(3, eps.adapter.count)
         assertTrue(eps.adapter.getItem(1).toString().contains("Second") && eps.adapter.getItem(1).toString().contains("▸ 10:00"))
-        eps.performItemClick(null, 1, 1); settle()
-        assertEquals(View.GONE, panel.visibility)
+        eps.performItemClick(null, 0, 0); settle()                           // start S1 E1
+        assertEquals(View.GONE, panel.visibility); assertEquals("series/7001.mp4", a.playingKey)
+
+        // Next episode: the card appears at the end, counts down from 10 and plays the next one by itself
+        val nextBox = a.findViewById<View>(R.id.nextBox)
+        a.vodEnded(); settle()
+        assertEquals(View.VISIBLE, nextBox.visibility)
+        assertTrue(a.findViewById<TextView>(R.id.nextTitle).text.contains("E2") && a.findViewById<TextView>(R.id.nextTitle).text.contains("Second"))
+        assertTrue(a.findViewById<TextView>(R.id.nextHint).text.startsWith("Starts in"))
+        assertEquals("series/7001.mp4", a.playingKey)
+        ShadowLooper.idleMainLooper(11, TimeUnit.SECONDS); settle()
+        assertEquals(View.GONE, nextBox.visibility); assertEquals("series/7002.mp4", a.playingKey)   // resumed copy of E2 (saved at 10:00)
+        // OK on the card skips the wait; the list carries on into the next season
+        a.vodEnded(); settle(); assertEquals(View.VISIBLE, nextBox.visibility)
+        assertTrue(a.findViewById<TextView>(R.id.nextTitle).text.contains("S2"))
+        key(KeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("series/7003.mkv", a.playingKey); assertEquals(View.GONE, nextBox.visibility)
+        // last episode of the series: back to the list, nothing offered
+        a.vodEnded(); settle()
+        assertEquals(View.GONE, nextBox.visibility); assertNull(a.playingKey); assertEquals(View.VISIBLE, panel.visibility)
+        // Back on the card stops instead of playing on
+        card(show1, 0).performClick(); settle()
+        ShadowAlertDialog.getLatestAlertDialog()!!.findViewById<ListView>(R.id.episodes).performItemClick(null, 0, 0); settle()
+        a.vodEnded(); settle(); assertEquals(View.VISIBLE, nextBox.visibility)
         a.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.GONE, nextBox.visibility); assertNull(a.playingKey); assertEquals(View.VISIBLE, panel.visibility)
+        ShadowLooper.idleMainLooper(12, TimeUnit.SECONDS); settle(4); assertNull(a.playingKey)
+        // started from "Continue watching": the episode list is fetched quietly, so "next" still works
+        db.saveResume("series/7001.mp4", "Show 1 · S1 E1", "", 300_000, 2_640_000, sid = 1)
+        a.findViewById<View>(R.id.navHome).performClick(); settle()
+        val contRow = rowTitles().indexOf("Continue watching")
+        val contCount = run { rows.scrollToPosition(contRow); lay(rows); rows.findViewHolderForAdapterPosition(contRow)!!.itemView.findViewById<RecyclerView>(R.id.rowList).adapter!!.itemCount }
+        val contCard = (0 until contCount).map { card(contRow, it) }.first { it.findViewById<TextView>(R.id.title).text.toString() == "Show 1 · S1 E1" }
+        contCard.performClick(); settle(); settle()
+        assertEquals("series/7001.mp4", a.playingKey)
+        a.vodEnded(); settle(); assertEquals(View.VISIBLE, nextBox.visibility)
+        assertTrue(a.findViewById<TextView>(R.id.nextTitle).text.contains("Second"))
+        // with the setting off, the end of an episode just returns to the list
+        app.getSharedPreferences("streambox", Context.MODE_PRIVATE).edit().putBoolean("autoplay", false).commit()
+        a.onBackPressedDispatcher.onBackPressed(); settle()
+        contCard.let { a.findViewById<View>(R.id.navSeries).performClick(); settle() }
+        card(show1, 0).performClick(); settle()
+        ShadowAlertDialog.getLatestAlertDialog()!!.findViewById<ListView>(R.id.episodes).performItemClick(null, 0, 0); settle()
+        a.vodEnded(); settle()
+        assertEquals(View.GONE, nextBox.visibility); assertEquals(View.VISIBLE, panel.visibility)
+        app.getSharedPreferences("streambox", Context.MODE_PRIVATE).edit().putBoolean("autoplay", true).commit()
 
         // Search: one box for channels, movies and series
         a.findViewById<View>(R.id.navSearch).performClick(); settle()

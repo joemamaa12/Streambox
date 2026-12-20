@@ -41,6 +41,8 @@ class UpgradeTest {
         assertEquals(listOf("Sports", "News", "Sports", "Movies", "Entertainment", "Kids", "Local"), db.page(Filter.All, 0, 10, 0).map { it.simple })
         assertEquals(2, db.count(Filter.Simple("Sports"))); assertEquals(1, db.count(Filter.Simple("Local")))
         assertEquals(1, db.count(Filter.Fav)); assertEquals(1, db.count(Filter.Recent)); assertEquals(1, db.resumes("movie/", 5).size)
+        assertEquals(0, db.resumes("movie/", 5)[0].sid)                      // old resume points gain the new field
+        db.saveResume("series/5.mp4", "S · S1 E1", "", 9000, 90000, sid = 44); assertEquals(44, db.resumes("series/", 5)[0].sid)
         db.close()
         // a database from 3.4 (schema 5, before Local was narrowed to Seattle) is sorted again on first open
         SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READWRITE).apply { execSQL("UPDATE channels SET simple='Entertainment' WHERE name LIKE 'FOX 13%'"); version = 6; close() }

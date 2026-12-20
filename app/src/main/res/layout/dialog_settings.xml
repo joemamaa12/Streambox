@@ -159,6 +159,12 @@
                 android:text="Refresh channels and guide now" />
         </LinearLayout>
 
+        <CheckBox
+            android:id="@+id/autoplay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Play the next episode automatically" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
