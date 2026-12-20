@@ -1,12 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <TextView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
+    android:layout_width="wrap_content"
     android:layout_height="wrap_content"
-    android:background="@drawable/row_bg"
+    android:layout_marginRight="8dp"
+    android:background="@drawable/chip_bg"
     android:clickable="true"
-    android:ellipsize="end"
     android:focusable="true"
-    android:padding="10dp"
+    android:paddingLeft="14dp"
+    android:paddingTop="7dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="7dp"
     android:singleLine="true"
-    android:textColor="#FFFFFF"
-    android:textSize="15sp" />
+    android:textColor="@color/chip_text"
+    android:textSize="14sp" />

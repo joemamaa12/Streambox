@@ -73,19 +73,21 @@ class ScrollTest {
         assertEquals(50_000, db.count(Filter.All)); assertTrue(rows > 500_000)
         assertTrue("import holds $held MB", held < 16)
 
-        // --- launch the app on that database
+        // --- launch the app on that database and open the Live TV grid
         val before = live()
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
         settle(30)
+        a.findViewById<View>(R.id.navLive).performClick(); settle(20)
         val chans = a.findViewById<RecyclerView>(R.id.channels)
         val lm = chans.layoutManager as LinearLayoutManager
-        fun lay() { chans.measure(View.MeasureSpec.makeMeasureSpec(600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY)); chans.layout(0, 0, 600, 500) }
+        fun lay() { chans.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)); chans.layout(0, 0, 780, 360) }
         lay(); settle(10); lay()
         assertEquals(50_000, chans.adapter!!.itemCount)
         val atRest = live(); histo("rest")
-        println("APP list open, 50,000 channels + guide: %.1f MB of app memory in use (%.1f MB before launch)".format(atRest - before, before))
-        fun blanks(): Int { var n = 0; for (i in 0 until chans.childCount) if (chans.getChildAt(i).findViewById<TextView>(R.id.name).text == "…") n++; return n }
-        fun firstRow(): String = chans.getChildAt(0).findViewById<TextView>(R.id.name).text.toString()
+        println("APP grid guide open, 50,000 channels + guide: %.1f MB of app memory in use (%.1f MB before launch)".format(atRest - before, before))
+        fun rowName(i: Int) = chans.getChildAt(i).findViewById<TextView>(R.id.name).text.toString()
+        fun blanks(): Int { var n = 0; for (i in 0 until chans.childCount) if (rowName(i).isEmpty()) n++; return n }
+        fun cells(i: Int): List<TextView> { val t = chans.getChildAt(i).findViewById<android.view.ViewGroup>(R.id.track); return (0 until t.childCount).map { t.getChildAt(it) as TextView }.filter { it.visibility == View.VISIBLE } }
 
         // --- 1. remote held down: one row per step, 2,000 rows, at 5x the speed a Fire TV remote repeats
         var blankRows = 0; var seen = 0; var peak = atRest
@@ -95,11 +97,13 @@ class ScrollTest {
             blankRows += blanks(); seen += chans.childCount
             if (pos % 250 == 0) peak = maxOf(peak, live())
         }
-        println("HOLD-DOWN 2,000 rows at 100 rows/s (a remote does about 20): rows not ready when drawn: $blankRows of $seen; extra memory at worst %.1f MB".format(peak - atRest))
-        assertEquals("Channel 2001 Full HD", firstRow())
+        println("HOLD-DOWN 2,000 guide rows at 100 rows/s (a remote does about 20): rows not ready when drawn: $blankRows of $seen; extra memory at worst %.1f MB".format(peak - atRest))
+        assertEquals("Channel 2001 Full HD", rowName(0))
         assertEquals(0, blankRows)
+        assertTrue(cells(0).size in 3..4)       // hourly shows across the three-hour window
+        assertTrue(cells(0)[0].text.toString().contains("MIN LEFT"))
 
-        // --- 2. flat-out fling through the whole 50,000 (touch-screen speed), no waiting at all between frames
+        // --- 2. flat-out fling through the whole 50,000, no waiting at all between frames
         peak = atRest; var frames = 0
         t = System.currentTimeMillis()
         for (pos in 2000 until 50_000 step 37) {
@@ -109,21 +113,14 @@ class ScrollTest {
         val tFling = System.currentTimeMillis() - t
         lm.scrollToPositionWithOffset(49_990, 0); lay(); settle(10); lay()
         peak = maxOf(peak, live()); histo("fling")
-        println("FLING whole list, $frames frames, %.1f ms of work per frame; extra memory at worst %.1f MB".format(tFling.toDouble() / frames, peak - atRest))
-        assertEquals("Channel 49991 Full HD", firstRow()); assertEquals(0, blanks())
-        val row = chans.getChildAt(0)
-        assertTrue(row.findViewById<TextView>(R.id.now).text.isEmpty() || true)
+        println("FLING whole guide, $frames frames, %.1f ms of work per frame; extra memory at worst %.1f MB".format(tFling.toDouble() / frames, peak - atRest))
+        assertEquals("Channel 49991 Full HD", rowName(0)); assertEquals(0, blanks())
+        assertEquals("No guide information", cells(0)[0].text.toString())     // only the first 10,000 channels have listings
         assertTrue("scrolling grew memory by ${peak - atRest} MB", peak - atRest < 8)
 
-        // --- 3. guide column while moving through channels that have listings, then search across everything
-        lm.scrollToPositionWithOffset(100, 0); lay(); settle(10); lay()
-        assertEquals("Programme 0 of channel 101", chans.getChildAt(0).findViewById<TextView>(R.id.now).text.toString())
-        a.findViewById<android.widget.EditText>(R.id.search).setText("channel 4999"); settle(25)
-        assertEquals(15, chans.adapter!!.itemCount)     // 4999, 14999 ... 44999 and 49990..49999
-        a.findViewById<android.widget.EditText>(R.id.search).setText(""); settle(25)
-
-        // --- 4. watching full screen: 300 channel changes, then 300 more. Memory must not creep up with use.
-        lay(); chans.getChildAt(0).performClick(); settle(5)
+        // --- 3. watching full screen: 300 channel changes, then 300 more. Memory must not creep up with use.
+        lm.scrollToPositionWithOffset(0, 0); lay(); settle(10); lay()
+        cells(0)[0].performClick(); settle(5)
         fun zaps(n: Int) { repeat(n) { a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)); idle(40); Thread.sleep(3) }; settle(15) }
         zaps(300)
         assertTrue(a.findViewById<TextView>(R.id.bannerName).text.contains("Channel 301 "))
@@ -133,7 +130,7 @@ class ScrollTest {
         assertTrue(a.findViewById<TextView>(R.id.bannerName).text.contains("Channel 601 "))
         ShadowLooper.idleMainLooper(25, TimeUnit.SECONDS); settle(5)
         val after600 = live(); histo("watch")
-        println("WATCHING full screen: %.1f MB after 300 channel changes, %.1f MB after 600 (list open was %.1f MB)".format(after300 - before, after600 - before, atRest - before))
+        println("WATCHING full screen: %.1f MB after 300 channel changes, %.1f MB after 600 (guide open was %.1f MB)".format(after300 - before, after600 - before, atRest - before))
         assertTrue("memory creeps up while zapping: ${after600 - after300} MB", after600 - after300 < 1.5)
         println("FIXED CAPS stream buffer ${STREAM_BUFFER_BYTES / 1048576} MB, logos ${LOGO_CACHE_BYTES / 1048576} MB")
     }

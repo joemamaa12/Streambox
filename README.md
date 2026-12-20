@@ -22,4 +22,4 @@ a 210,000-entry guide, and a connection counter for channel changes).
 - `Db.kt` - on-device database: sections, channels, guide; page-at-a-time reads
 - `Sync.kt` - network clients, provider login, streamed importers (JSON, M3U, XMLTV)
 - `Engine.kt` - the player: one connection at a time, reconnects, buffering; logo cache; paged list
-- `MainActivity.kt` - screens, remote keys, settings, sections picker, catch-up, movies and series
+- `MainActivity.kt` - screens (Home rows, Live TV time grid, Movies, Series, Search), remote keys, settings, catch-up

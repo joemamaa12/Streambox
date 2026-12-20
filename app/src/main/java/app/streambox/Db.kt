@@ -35,12 +35,16 @@ class Ch(
 ) {
     var now: Prog? = null
     var next: Prog? = null
+    /** Listings inside the guide's visible time window (only filled for the grid guide). */
+    var sched: List<Prog> = emptyList()
 }
 
 /** Which slice of the channel table a list is showing. */
 sealed class Filter {
     object All : Filter()
     object Fav : Filter()
+    /** Channels watched lately, most recent first. */
+    object Recent : Filter()
     class InCat(val id: String) : Filter()
     class Search(val q: String) : Filter()
 }
@@ -50,7 +54,7 @@ sealed class Filter {
  * Lists read it one page at a time. A re-sync writes a new "generation" next to the old
  * rows and swaps when it finishes, so a failed download never wipes what you had.
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
 
     @Volatile private var chGen = 0L
     @Volatile private var epgGen = 0L
@@ -75,6 +79,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
         db.execSQL("CREATE TABLE favs(key TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL)")
         createVod(db)
+        createRecents(db)
+    }
+
+    private fun createRecents(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE recents(key TEXT PRIMARY KEY, at INTEGER NOT NULL)")
     }
 
     private fun createVod(db: SQLiteDatabase) {
@@ -90,6 +99,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) createVod(db)
+        if (old < 3) createRecents(db)
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -280,6 +290,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
     private fun where(f: Filter, args: ArrayList<String>): String = when (f) {
         is Filter.All -> "gen=$chGen"
         is Filter.Fav -> "gen=$chGen AND fav=1"
+        is Filter.Recent -> "gen=$chGen AND key IN (SELECT key FROM recents)"
         is Filter.InCat -> { args.add(f.id); "gen=$chGen AND cat=?" }
         is Filter.Search -> "gen=$chGen" + likeAll(f.q, args)
     }
@@ -295,11 +306,36 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
     fun page(f: Filter, offset: Int, limit: Int, now: Long): List<Ch> {
         val a = ArrayList<String>()
         val out = ArrayList<Ch>(limit)
-        readableDatabase.rawQuery(
-            "SELECT $cols FROM channels WHERE ${where(f, a)} ORDER BY num, id LIMIT $limit OFFSET $offset", a.toTypedArray()
-        ).use { while (it.moveToNext()) out.add(row(it)) }
+        val sql = if (f is Filter.Recent) {
+            "SELECT ${cols.split(',').joinToString(",") { "c.$it" }} FROM channels c JOIN recents r ON r.key = c.key " +
+                "WHERE c.gen=$chGen ORDER BY r.at DESC LIMIT $limit OFFSET $offset"
+        } else "SELECT $cols FROM channels WHERE ${where(f, a)} ORDER BY num, id LIMIT $limit OFFSET $offset"
+        readableDatabase.rawQuery(sql, a.toTypedArray()).use { while (it.moveToNext()) out.add(row(it)) }
         attachNow(out, now)
         return out
+    }
+
+    /** Same, plus every listing between [from] and [to] for the grid guide. */
+    fun pageGrid(f: Filter, offset: Int, limit: Int, now: Long, from: Long, to: Long): List<Ch> {
+        val list = page(f, offset, limit, now)
+        val ids = list.mapNotNull { it.epgId.takeIf { e -> e.isNotEmpty() } }.distinct()
+        val found = HashMap<String, ArrayList<Prog>>()
+        for (chunk in ids.chunked(200)) {
+            val q = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT epg_id,start,stop,title,descr FROM programmes WHERE epg_id IN ($q) AND gen=$epgGen AND stop > $from AND start < $to ORDER BY epg_id, start",
+                chunk.toTypedArray()
+            ).use { while (it.moveToNext()) found.getOrPut(it.getString(0)) { ArrayList(6) }.add(Prog(it.getLong(1), it.getLong(2), it.getString(3), it.getString(4))) }
+        }
+        for (c in list) found[c.epgId]?.let { c.sched = it }
+        return list
+    }
+
+    /** Notes that a channel was just watched; keeps the 30 most recent. */
+    fun touchRecent(key: String) {
+        val db = writableDatabase
+        db.execSQL("INSERT OR REPLACE INTO recents(key, at) VALUES(?, ?)", arrayOf<Any>(key, System.currentTimeMillis()))
+        db.execSQL("DELETE FROM recents WHERE key NOT IN (SELECT key FROM recents ORDER BY at DESC LIMIT 30)")
     }
 
     /** Where [ch] sits in the list for [f], or -1 when it is not part of it. */
@@ -307,6 +343,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
         val inList = when (f) {
             is Filter.All -> true
             is Filter.Fav -> ch.fav
+            is Filter.Recent -> false
             is Filter.InCat -> ch.cat == f.id
             is Filter.Search -> f.q.trim().split(Regex("\\s+")).all { ch.name.contains(it, ignoreCase = true) }
         }

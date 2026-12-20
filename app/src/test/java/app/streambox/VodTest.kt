@@ -3,6 +3,7 @@ package app.streambox
 import android.content.Context
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
@@ -112,78 +113,139 @@ class VodTest {
         db.saveResume("movie/500002.mkv", "Film number 2", "http://img.example/f2.jpg", 1_234_000, 5_400_000)
         assertEquals(1, db.resumes("movie/", 10).size); assertEquals(1_234_000, db.resumes("movie/500002.mkv", 1)[0].pos)
 
-        // ---- screens
+        // ---- screens: 500 live channels with a guide, plus the films and series above
         app.getSharedPreferences("streambox", Context.MODE_PRIVATE).edit()
             .putString("x_hosts", host).putString("x_user", "u").putString("x_pass", "p")
-            .putLong("vod_time_1", System.currentTimeMillis()).putLong("vod_time_2", System.currentTimeMillis()).commit()
-        Sync.m3u("#EXTM3U\n#EXTINF:-1 group-title=\"News\",One\nhttp://127.0.0.1:9/1.ts\n".reader().buffered(), db) {}
+            .putLong("vod_time_1", System.currentTimeMillis()).putLong("vod_time_2", System.currentTimeMillis())
+            .putLong("ch_time", System.currentTimeMillis()).putLong("epg_time", System.currentTimeMillis()).commit()
+        val sb = StringBuilder("#EXTM3U\n")
+        for (i in 1..500) sb.append("#EXTINF:-1 tvg-id=\"id$i\" group-title=\"${if (i % 2 == 0) "Sports" else "News"}\",Chan $i\nhttp://127.0.0.1:9/$i.m3u8\n")
+        Sync.m3u(sb.toString().reader().buffered(), db) {}
+        val f = java.text.SimpleDateFormat("yyyyMMddHHmmss Z")
+        val now = System.currentTimeMillis(); val slot = now - now % 1_800_000
+        val xml = StringBuilder("<tv>")
+        for (i in 1..40) for (k in 0 until 8) xml.append("<programme channel=\"ID$i\" start=\"${f.format(slot + k * 1_800_000L)}\" stop=\"${f.format(slot + (k + 1) * 1_800_000L)}\"><title>Show $k of $i</title><desc>About show $k.</desc></programme>")
+        xml.append("</tv>")
+        assertEquals(320, Sync.guide(xml.toString().byteInputStream(), db, now, 6 * 3600000L, 48 * 3600000L) {})
+
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get(); settle()
-        val grid = a.findViewById<RecyclerView>(R.id.channels)
-        val groups = a.findViewById<RecyclerView>(R.id.groups)
-        fun lay() { grid.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY)); grid.layout(0, 0, 780, 500); settle(8) }
-        assertEquals(1, grid.adapter!!.itemCount)
-        a.findViewById<View>(R.id.modeMovies).performClick(); settle(); lay(); lay()
-        assertEquals(20_003, grid.adapter!!.itemCount)
-        assertEquals(View.GONE, a.findViewById<View>(R.id.guide).visibility)
-        assertEquals(2 + 6 + 1, groups.adapter!!.itemCount)                    // continue, all, 6 sections, update
-        assertEquals("Film number 1", grid.getChildAt(0).findViewById<TextView>(R.id.title).text.toString())
-        assertTrue("several posters per row", grid.getChildAt(1).left > grid.getChildAt(0).left)
-        // fling the poster grid end to end
+        val panel = a.findViewById<View>(R.id.panel)
+        val rows = a.findViewById<RecyclerView>(R.id.rows)
+        val list = a.findViewById<RecyclerView>(R.id.channels)
+        val chips = a.findViewById<RecyclerView>(R.id.groups)
+        val player = a.findViewById<View>(R.id.player)
+        val title = a.findViewById<TextView>(R.id.hTitle)
+        fun lay(v: View, w: Int = 780, h: Int = 360) { repeat(2) { v.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)); v.layout(0, 0, w, h); settle(6) } }
+        fun rowTitles() = (0 until rows.adapter!!.itemCount).map { rows.scrollToPosition(it); lay(rows); (rows.findViewHolderForAdapterPosition(it)!!.itemView.findViewById<TextView>(R.id.rowTitle)).text.toString() }.also { rows.scrollToPosition(0); lay(rows) }
+        fun card(row: Int, i: Int): View { rows.scrollToPosition(row); lay(rows); val l = rows.findViewHolderForAdapterPosition(row)!!.itemView.findViewById<RecyclerView>(R.id.rowList); return l.findViewHolderForAdapterPosition(i)!!.itemView }
+        fun key(code: Int) { a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)); settle() }
+
+        // Home: everything in one place
+        assertEquals(View.VISIBLE, panel.visibility); assertEquals(View.VISIBLE, rows.visibility)
+        val titles = rowTitles()
+        assertEquals("Continue watching", titles[0]); assertEquals("Live now", titles[1])
+        assertTrue(titles.any { it.startsWith("Movies  ·  Films") } && titles.any { it.startsWith("Series  ·  Shows") } && titles.any { it == "Live  ·  News" })
+        assertEquals(View.INVISIBLE, player.visibility)                      // nothing playing yet, so no corner picture
+        val live = card(1, 0)
+        assertEquals("Chan 1", live.findViewById<TextView>(R.id.name).text.toString())
+        assertEquals("Show 0 of 1", live.findViewById<TextView>(R.id.now).text.toString())
+        live.performClick(); settle()                                        // play from Home -> full screen
+        assertEquals(View.GONE, panel.visibility); assertEquals(ViewGroup.LayoutParams.MATCH_PARENT, player.layoutParams.width)
+        key(KeyEvent.KEYCODE_DPAD_CENTER)                                    // OK brings the browse screen back
+        assertEquals(View.VISIBLE, panel.visibility); assertEquals(View.VISIBLE, player.visibility)
+        assertTrue("live picture shrinks into the corner", player.layoutParams.width in 1..2000)
+        assertEquals("Recent channels", rowTitles()[0])                      // the channel just watched shows up first
+        assertEquals("Chan 1", card(0, 0).findViewById<TextView>(R.id.name).text.toString())
+        a.onBackPressedDispatcher.onBackPressed(); settle()                  // Back returns to the picture
+        assertEquals(View.GONE, panel.visibility); assertFalse(a.isFinishing)
+        key(KeyEvent.KEYCODE_DPAD_UP)                                        // channel up while watching
+        assertTrue(a.findViewById<TextView>(R.id.bannerName).text.contains("Chan 2"))
+
+        // Live TV: the time grid
+        key(KeyEvent.KEYCODE_DPAD_CENTER); a.findViewById<View>(R.id.navLive).performClick(); settle(); lay(list); lay(chips, 780, 40)
+        assertEquals(500, list.adapter!!.itemCount); assertEquals(View.GONE, rows.visibility)
+        assertEquals(3 + 2, chips.adapter!!.itemCount)                       // All, Favorites, Recent, News, Sports
+        assertEquals(1 + 6, a.findViewById<ViewGroup>(R.id.timeHeader).childCount)   // channel column + six half hours
+        list.scrollToPosition(0); lay(list)
+        val row0 = list.findViewHolderForAdapterPosition(0)!!.itemView
+        val track = row0.findViewById<ViewGroup>(R.id.track)
+        val cells = (0 until track.childCount).map { track.getChildAt(it) as TextView }.filter { it.visibility == View.VISIBLE }
+        assertEquals(6, cells.size)                                          // six half-hour shows across three hours
+        assertEquals("Show 0 of 1", cells[0].text.toString())
+        cells[0].onFocusChangeListener.onFocusChange(cells[0], true)
+        assertTrue(a.findViewById<TextView>(R.id.hSub).text.contains("min left"))
+        assertEquals("Show 3 of 1", cells[3].text.toString())
+        assertEquals(cells[1].layoutParams.width, cells[2].layoutParams.width)
+        cells[2].requestFocus(); cells[2].onFocusChangeListener.onFocusChange(cells[2], true)
+        assertEquals("Show 2 of 1", title.text.toString())                   // header describes the highlighted show
+        assertTrue(a.findViewById<TextView>(R.id.hDesc).text.contains("About show 2"))
+        cells[2].performClick(); settle(3)
+        assertEquals("a later show is not tuned", View.VISIBLE, panel.visibility)
+        val row60 = run { list.scrollToPosition(60); lay(list); list.findViewHolderForAdapterPosition(60)!!.itemView.findViewById<ViewGroup>(R.id.track) }
+        assertEquals("No guide information", (row60.getChildAt(0) as TextView).text.toString())   // channel 61 has no listings
+        row60.getChildAt(0).performClick(); settle()
+        assertEquals(View.GONE, panel.visibility); assertTrue(a.findViewById<TextView>(R.id.bannerName).text.contains("Chan 61"))
+        key(KeyEvent.KEYCODE_DPAD_CENTER); lay(list); lay(chips, 780, 40)
+        (0 until chips.childCount).map { chips.getChildAt(it) as TextView }.first { it.text == "Sports" }.performClick(); settle(); lay(list)
+        assertEquals(250, list.adapter!!.itemCount)
+        (0 until chips.childCount).map { chips.getChildAt(it) as TextView }.first { it.text == "Recent" }.performClick(); settle(); lay(list)
+        assertEquals(3, list.adapter!!.itemCount)                            // 1, 2 and 61 were watched
+        assertEquals("Chan 61", list.findViewHolderForAdapterPosition(0)!!.itemView.findViewById<TextView>(R.id.name).text.toString())
+        list.findViewHolderForAdapterPosition(0)!!.itemView.findViewById<View>(R.id.chan).performLongClick(); settle()
+        assertEquals(1, db.count(Filter.Fav))
+
+        // Movies: sections as chips, poster grid, details, resume
+        a.findViewById<View>(R.id.navMovies).performClick(); settle(); lay(list); lay(chips, 780, 40)
+        assertEquals(20_003, list.adapter!!.itemCount)
+        assertEquals(2 + 6 + 1, chips.adapter!!.itemCount)                   // continue, all, 6 sections, update
+        assertEquals("Film number 1", list.getChildAt(0).findViewById<TextView>(R.id.title).text.toString())
+        assertTrue("several posters per row", list.getChildAt(1).left > list.getChildAt(0).left)
         val before = live(); var peak = before
-        for (pos in 0 until 20_000 step 53) { grid.scrollToPosition(pos); grid.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY)); grid.layout(0, 0, 780, 500); ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS); if (pos % 5300 == 0) peak = maxOf(peak, live()) }
+        for (pos in 0 until 20_000 step 53) { list.scrollToPosition(pos); list.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)); list.layout(0, 0, 780, 360); ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS); if (pos % 5300 == 0) peak = maxOf(peak, live()) }
         settle(8); peak = maxOf(peak, live())
         println("POSTER GRID fling through 20,000 films: extra memory at worst %.1f MB".format(peak - before))
         assertTrue(peak - before < 6)
-        grid.scrollToPosition(0); lay(); lay()
-
-        // film details -> resume offered -> play -> skip -> back to the list
-        grid.getChildAt(1).performClick(); settle()      // "Film number 2", which has a saved position
+        list.scrollToPosition(0); lay(list)
+        list.getChildAt(1).performClick(); settle()                          // "Film number 2", which has a saved position
         val d = ShadowAlertDialog.getLatestAlertDialog()!!
         assertEquals("Resume 20:34", d.findViewById<TextView>(R.id.play).text.toString())
         assertTrue(d.findViewById<TextView>(R.id.meta).text.contains("90 min"))
         d.findViewById<View>(R.id.play).performClick(); settle()
-        assertEquals(View.GONE, a.findViewById<View>(R.id.panel).visibility)
-        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT)); a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)); settle(5)
-        a.onBackPressedDispatcher.onBackPressed(); settle()
-        assertEquals(View.VISIBLE, a.findViewById<View>(R.id.panel).visibility)
-        assertEquals(20_003, grid.adapter!!.itemCount)
+        assertEquals(View.GONE, panel.visibility)
+        key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER)
+        a.onBackPressedDispatcher.onBackPressed(); settle()                  // Back from a film returns to the movie grid
+        assertEquals(View.VISIBLE, panel.visibility); lay(list)
+        assertEquals(20_003, list.adapter!!.itemCount)
 
-        // search, then series with its episode list
-        a.findViewById<EditText>(R.id.search).setText("number 1999"); settle()
-        assertEquals(db.vodCount(1, Filter.Search("number 1999")), grid.adapter!!.itemCount)
-        // switching tab empties the box and shows the whole series list
-        a.findViewById<View>(R.id.modeSeries).performClick(); settle(); lay(); lay()
-        assertEquals("", a.findViewById<EditText>(R.id.search).text.toString())
-        assertEquals(30_000, grid.adapter!!.itemCount)
-        // series search: words in any order, any case
-        a.findViewById<EditText>(R.id.search).setText("1234 SHOW"); settle(); lay()
-        assertEquals(db.vodCount(2, Filter.Search("show 1234")), grid.adapter!!.itemCount)
-        assertTrue(grid.adapter!!.itemCount in 1..20)
-        assertEquals("Show 1234", grid.getChildAt(0).findViewById<TextView>(R.id.title).text.toString())
-        a.findViewById<EditText>(R.id.search).setText("zzzz"); settle()
-        assertEquals(0, grid.adapter!!.itemCount)
+        // Series: episode list with saved position
+        a.findViewById<View>(R.id.navSeries).performClick(); settle(); lay(list)
+        assertEquals(30_000, list.adapter!!.itemCount)
+        list.getChildAt(0).performClick(); settle()
+        val eps = ShadowAlertDialog.getLatestAlertDialog()!!.findViewById<ListView>(R.id.episodes)
+        assertEquals(3, eps.adapter.count)
+        assertTrue(eps.adapter.getItem(1).toString().contains("Second") && eps.adapter.getItem(1).toString().contains("▸ 10:00"))
+        eps.performItemClick(null, 1, 1); settle()
+        assertEquals(View.GONE, panel.visibility)
+        a.onBackPressedDispatcher.onBackPressed(); settle()
+
+        // Search: one box for channels, movies and series
+        a.findViewById<View>(R.id.navSearch).performClick(); settle()
+        assertEquals(View.VISIBLE, a.findViewById<View>(R.id.search).visibility)
+        a.findViewById<EditText>(R.id.search).setText("1234"); settle(); settle()
+        assertEquals(listOf("Movies", "Series"), rowTitles())
+        assertEquals("Show 1234", card(1, 0).findViewById<TextView>(R.id.title).text.toString())
+        a.findViewById<EditText>(R.id.search).setText("49 CHAN"); settle(); settle()
+        assertEquals(listOf("Channels"), rowTitles())
+        assertEquals("Chan 49", card(0, 0).findViewById<TextView>(R.id.name).text.toString())
+        a.findViewById<EditText>(R.id.search).setText("zzzz"); settle(); settle()
+        assertEquals(0, rows.adapter!!.itemCount)
         assertTrue(a.findViewById<TextView>(R.id.empty).text.contains("sections you ticked"))
-        a.findViewById<EditText>(R.id.search).setText(""); settle(); lay(); lay()
-        assertEquals(30_000, grid.adapter!!.itemCount)
-        grid.getChildAt(0).performClick(); settle()
-        val sd = ShadowAlertDialog.getLatestAlertDialog()!!
-        val list = sd.findViewById<ListView>(R.id.episodes)
-        assertEquals(3, list.adapter.count)
-        assertTrue(list.adapter.getItem(1).toString().contains("Second") && list.adapter.getItem(1).toString().contains("▸ 10:00"))
-        list.performItemClick(null, 1, 1); settle()
-        assertEquals(View.GONE, a.findViewById<View>(R.id.panel).visibility)
-        a.onBackPressedDispatcher.onBackPressed(); settle()
 
-        // continue watching, then back to live TV
-        (groups.adapter as RecyclerView.Adapter<RecyclerView.ViewHolder>).let { ad ->
-            groups.measure(View.MeasureSpec.makeMeasureSpec(150, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY)); groups.layout(0, 0, 150, 400)
-            groups.getChildAt(0).performClick(); settle()
-        }
-        assertEquals(1, grid.adapter!!.itemCount); lay()
-        assertEquals("Show 1 · S1 E2", grid.getChildAt(0).findViewById<TextView>(R.id.title).text.toString())
-        a.findViewById<View>(R.id.modeLive).performClick(); settle(); lay()
-        assertEquals(1, grid.adapter!!.itemCount)
-        assertEquals("One", grid.getChildAt(0).findViewById<TextView>(R.id.name).text.toString())
-        assertEquals(View.VISIBLE, a.findViewById<View>(R.id.guide).visibility)
+        // Home again: film in progress is offered, relaunch resumes the last channel full screen
+        a.findViewById<View>(R.id.navHome).performClick(); settle()
+        assertTrue(rowTitles().containsAll(listOf("Recent channels", "Favorite channels", "Continue watching")))
+        val b = Robolectric.buildActivity(MainActivity::class.java).setup().get(); settle()
+        assertEquals(View.GONE, b.findViewById<View>(R.id.panel).visibility)
+        assertTrue(b.findViewById<TextView>(R.id.bannerName).text.contains("Chan 61"))
     }
 }
