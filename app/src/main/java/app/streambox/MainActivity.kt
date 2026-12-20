@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     private var pickingEpg = false
     private var lastBack = 0L
     private var syncJob: Job? = null
+    private var step = ""          // what the current sync is doing, so an error says which part failed
     private var filterJob: Job? = null
     private var guideJob: Job? = null
     private var zapJob: Job? = null
@@ -511,12 +512,13 @@ class MainActivity : ComponentActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (!quiet) say("That didn't work: ${e.message ?: e.javaClass.simpleName}", sticky = true)
+                if (!quiet) say("${step.ifEmpty { "That" }} didn't work: ${e.message ?: e.javaClass.simpleName}", sticky = true)
             }
         }
     }
 
     private fun login(hosts: List<String>, user: String, pass: String, hls: Boolean) = sync(false) {
+        step = "Login"
         say("Logging in…", sticky = true)
         val probe = Account(hosts, user, pass, hls, null)
         val (info, host) = io { Sync.login(probe) }
@@ -527,6 +529,7 @@ class MainActivity : ComponentActivity() {
             .putString("x_info", "Account ${info.status.ifEmpty { "ok" }}, valid until $exp, ${info.maxConnections} connection(s) allowed")
             .putString("m3u_url", "").apply()
         val acct = Account.load(prefs)!!
+        step = "Getting the section list"
         val firstTime = io { db.categories(false).isEmpty() }
         val cats = io {
             db.saveCategories(Sync.categories(acct), defaultEnabled = false)
@@ -577,6 +580,7 @@ class MainActivity : ComponentActivity() {
         val acct = Account.load(prefs)
         val link = prefs.getString("m3u_url", "") ?: ""
         val n: Int
+        step = "Loading channels"
         if (acct != null && link.isBlank()) {
             if (!quiet) say("Loading channels…", sticky = true)
             n = slow { Sync.channels(acct, db, if (quiet) { _ -> } else progress("Channels")) }
@@ -595,7 +599,7 @@ class MainActivity : ComponentActivity() {
         "%,d channels loaded".format(n) + (if (g != null) ", $g" else "")
     }
 
-    private fun syncGuide(quiet: Boolean) = sync(quiet) { guideNow(quiet) }
+    private fun syncGuide(quiet: Boolean) = sync(quiet) { step = "Loading the guide"; guideNow(quiet) }
 
     /** Downloads the guide straight into the database. Returns a short result line, or null when there is no guide source. */
     private suspend fun guideNow(quiet: Boolean): String? {
@@ -722,6 +726,7 @@ class MainActivity : ComponentActivity() {
         val acct = Account.load(prefs)
         if (acct == null) { toast("Log in to a provider first"); return }
         sync(false) {
+            step = "Getting the ${kindName(kind).lowercase()} section list"
             say("Getting ${kindName(kind).lowercase()} sections…", sticky = true)
             val cats = io {
                 db.saveVcats(kind, Sync.vodCategories(acct, kind), defaultEnabled = false)
@@ -738,6 +743,7 @@ class MainActivity : ComponentActivity() {
 
     private fun syncVod(kind: Int, quiet: Boolean) = sync(quiet) {
         val acct = Account.load(prefs) ?: return@sync null
+        step = "Loading ${kindName(kind).lowercase()}"
         if (!quiet) say("Loading ${kindName(kind).lowercase()}…", sticky = true)
         val n = slow { Sync.vod(acct, db, kind, if (quiet) { _ -> } else progress(kindName(kind))) }
         prefs.edit().putLong("vod_time_$kind", System.currentTimeMillis()).apply()

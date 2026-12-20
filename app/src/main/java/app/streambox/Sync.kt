@@ -56,17 +56,34 @@ object Net {
         .dispatcher(Dispatcher().apply { maxRequests = 6; maxRequestsPerHost = 4 })
         .build()
 
+    /**
+     * Busy-server answers (429, 502, 503, 504) are retried a few times with a pause before giving up,
+     * because big providers often turn away a request that would succeed seconds later.
+     */
     fun get(url: String): Response {
-        val resp = api.newCall(Request.Builder().url(url).build()).execute()
-        if (!resp.isSuccessful) {
+        var attempt = 0
+        while (true) {
+            val resp = api.newCall(Request.Builder().url(url).build()).execute()
+            if (resp.isSuccessful) return resp
             val code = resp.code
+            val wait = resp.header("Retry-After")?.toLongOrNull()?.times(1000)
             resp.close()
-            throw HttpError(code)
+            val busy = code == 429 || code == 502 || code == 503 || code == 504
+            if (!busy || attempt >= 3) throw HttpError(code)
+            Thread.sleep((wait ?: (1500L shl attempt)).coerceIn(500L, 10_000L))   // 1.5 s, 3 s, 6 s
+            attempt++
         }
-        return resp
     }
 
-    class HttpError(val code: Int) : IOException("Server answered HTTP $code")
+    class HttpError(val code: Int) : IOException(
+        when (code) {
+            503, 502, 504 -> "the server is busy or down right now (HTTP $code)"
+            429 -> "the server says too many requests (HTTP 429)"
+            401, 403 -> "the server refused this login (HTTP $code)"
+            404 -> "that address has no such page (HTTP 404)"
+            else -> "server answered HTTP $code"
+        }
+    )
 
     /** Body as a stream, unzipped on the fly when the content itself is gzip (e.g. epg.xml.gz). */
     fun body(resp: Response): InputStream = gunzip(resp.body!!.byteStream())

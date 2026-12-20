@@ -26,6 +26,7 @@ class SyncTest {
     private val now = System.currentTimeMillis()
     private val H = 3_600_000L
     private var authOk = true
+    private var busyHits = 0
 
     private fun streams(): Buffer {
         val b = Buffer()
@@ -64,6 +65,8 @@ class SyncTest {
                 val u = r.requestUrl!!
                 assertEquals(Net.DEFAULT_UA, r.getHeader("User-Agent"))
                 if (u.encodedPath == "/xmltv.php") return MockResponse().setBody(guide.clone())
+                if (u.encodedPath == "/busy") return if (busyHits++ < 2) MockResponse().setResponseCode(503).setHeader("Retry-After", "0") else MockResponse().setBody("ok")
+                if (u.encodedPath == "/down") return MockResponse().setResponseCode(503).setHeader("Retry-After", "0")
                 if (u.encodedPath == "/moved") return MockResponse().setResponseCode(302).setHeader("Location", "/player_api.php?" + u.encodedQuery)
                 if (u.queryParameter("password") != "p w") return MockResponse().setBody("""{"user_info":{"auth":0}}""")
                 return when (u.queryParameter("action")) {
@@ -162,6 +165,9 @@ class SyncTest {
         // 302 to the real endpoint is followed
         val via = server.url("/moved?username=u&password=p%20w").toString()
         Net.get(via).use { assertTrue(it.body!!.string().contains("\"auth\":1")) }
+        // a busy server is retried and then succeeds; one that stays down gives a plain-language error
+        Net.get(server.url("/busy").toString()).use { assertEquals("ok", it.body!!.string()) }
+        try { Net.get(server.url("/down").toString()); fail() } catch (e: Net.HttpError) { assertEquals(503, e.code); assertTrue(e.message!!.contains("busy or down")) }
         val m3u = "\uFEFF#EXTM3U url-tvg=\"http://e.x/epg.xml.gz,http://e.x/b.xml\"\n" +
             "#EXTINF:-1 tvg-id=\"News.us\" tvg-name=\"News HD\" tvg-logo=\"http://l/n.png\" group-title=\"News, Local\",News, Live HD\nhttp://s.x/live/1.ts\n" +
             "#EXTINF:-1,Plain One\n#EXTGRP:Sports\n#EXTVLCOPT:http-user-agent=VLC/3\nhttp://s.x/2.m3u8\n" +
