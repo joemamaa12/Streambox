@@ -2,6 +2,7 @@ package app.streambox
 
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
@@ -326,6 +327,9 @@ class MainActivity : ComponentActivity() {
             if (last != null) play(last, -1) else showPanel()
             if (canRefresh && now - prefs.getLong("ch_time", 0) > 24 * HOUR) syncChannels(quiet = true)
             else if (now - prefs.getLong("epg_time", 0) > 12 * HOUR) syncGuide(quiet = true)
+            // Once a day, quietly see whether a newer Lantern is out.
+            delay(8_000)
+            if (System.currentTimeMillis() - prefs.getLong("upd_checked", 0) > 24 * HOUR) checkUpdate(manual = false)
         }
     }
 
@@ -1268,6 +1272,92 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    // ---------------------------------------------------------------- updating the app
+
+    private var updateJob: Job? = null
+
+    /**
+     * Asks GitHub whether a newer Lantern exists. [manual] is the Settings button: it always answers.
+     * The once-a-day automatic check only speaks up when there is something to install.
+     */
+    private fun checkUpdate(manual: Boolean) {
+        if (updateJob?.isActive == true) { if (manual) toast("Already checking"); return }
+        updateJob = lifecycleScope.launch {
+            try {
+                if (manual) say("Checking for an update…", sticky = true)
+                val info = io { Updater.latest() }
+                val mine = Updater.installedCode(this@MainActivity)
+                prefs.edit().putLong("upd_checked", System.currentTimeMillis()).apply()
+                status.visibility = View.GONE
+                if (info.code <= mine) {
+                    if (manual) toast("You have the latest version (${Updater.installedName(this@MainActivity)})")
+                    return@launch
+                }
+                // "Later" on the automatic prompt keeps quiet about that version for a day.
+                if (!manual && prefs.getInt("upd_later_code", 0) == info.code && System.currentTimeMillis() - prefs.getLong("upd_later_at", 0) < 24 * HOUR) return@launch
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Lantern ${info.name} is ready")
+                    .setMessage((if (info.notes.isNotBlank()) info.notes + "\n\n" else "") + "Your login, channels and favorites stay as they are.")
+                    .setPositiveButton("Update now") { _, _ -> downloadUpdate() }
+                    .setNegativeButton("Later") { _, _ -> prefs.edit().putInt("upd_later_code", info.code).putLong("upd_later_at", System.currentTimeMillis()).apply() }
+                    .show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) say("Couldn't check for an update: ${e.message ?: e.javaClass.simpleName}", sticky = true)
+            }
+        }
+    }
+
+    private fun downloadUpdate() {
+        updateJob = lifecycleScope.launch {
+            try {
+                say("Downloading update…", sticky = true)
+                val apk = Updater.file(this@MainActivity)
+                val problem = io {
+                    Updater.download(apk) { pct -> ui.post { say("Downloading update… $pct%", sticky = true) } }
+                    Updater.problemWith(this@MainActivity, apk)
+                }
+                if (problem != null) { apk.delete(); say("Update stopped: $problem", sticky = true); return@launch }
+                status.visibility = View.GONE
+                installUpdate()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                say("Update didn't download: ${e.message ?: e.javaClass.simpleName}", sticky = true)
+            }
+        }
+    }
+
+    /** Hands the downloaded version to the system installer. The system asks once for permission to install from Lantern. */
+    private fun installUpdate() {
+        val apk = Updater.file(this)
+        val open = {
+            saveVodPos()
+            try { startActivity(Updater.installIntent(this, apk)) }
+            catch (e: Exception) { say("This device would not open the installer (${e.javaClass.simpleName}). Use the Downloader link instead.", sticky = true) }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow Lantern to install its update")
+                .setMessage(
+                    "This is a one-time switch.\n\nOn a Fire TV: Settings → My Fire TV → Developer options → Install unknown apps → Lantern → On.\n\n" +
+                        "Then come back and choose Install. The download is kept, so nothing is fetched twice."
+                )
+                .setPositiveButton("Install") { _, _ -> open() }
+                .setNeutralButton("Open settings") { _, _ ->
+                    try {
+                        startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName")))
+                    } catch (e: Exception) {
+                        try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                        catch (e2: Exception) { toast("Open the Fire TV settings from the home screen") }
+                    }
+                }
+                .setNegativeButton("Later", null)
+                .show()
+        } else open()
+    }
+
     // ---------------------------------------------------------------- settings
 
     private fun openSettings() {
@@ -1297,7 +1387,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val (n, g) = io { db.count(Filter.All) to db.guideChannels() }
             val acct = if (hosts.isNotEmpty()) (prefs.getString("x_info", "") ?: "") + "\n" else ""
-            info.text = "$acct%,d channels stored · guide for %,d of them\n$help".format(n, g)
+            info.text = "Lantern ${Updater.installedName(this@MainActivity)}\n$acct%,d channels stored · guide for %,d of them\n$help".format(n, g)
         }
 
         val d = AlertDialog.Builder(this).setTitle("Settings").setView(v).setNegativeButton("Close", null).create()
@@ -1361,6 +1451,7 @@ class MainActivity : ComponentActivity() {
         v.findViewById<View>(R.id.m3uPick).setOnClickListener { pick(false) }
         v.findViewById<View>(R.id.epgPick).setOnClickListener { pick(true) }
         v.findViewById<View>(R.id.refresh).setOnClickListener { saveCommon(); d.dismiss(); syncChannels(quiet = false) }
+        v.findViewById<View>(R.id.update).setOnClickListener { saveCommon(); d.dismiss(); checkUpdate(manual = true) }
         d.setOnDismissListener { saveCommon() }
         d.show()
     }
