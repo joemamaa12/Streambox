@@ -528,6 +528,15 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
         return readableDatabase.rawQuery("SELECT COUNT(*) FROM vod WHERE ${vodWhere(kind, f, a)}", a.toTypedArray()).use { it.moveToFirst(); it.getInt(0) }
     }
 
+    /** How many titles each section holds, in one query. */
+    fun vodCounts(kind: Int): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        readableDatabase.rawQuery("SELECT cat, COUNT(*) FROM vod WHERE kind=$kind AND gen=${vodGen[kind]} GROUP BY cat", null).use {
+            while (it.moveToNext()) out[it.getString(0)] = it.getInt(1)
+        }
+        return out
+    }
+
     fun vodPage(kind: Int, f: Filter, offset: Int, limit: Int): List<Vod> {
         val a = ArrayList<String>()
         val out = ArrayList<Vod>(limit)

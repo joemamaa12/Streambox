@@ -30,7 +30,6 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.ui.PlayerView
-import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
@@ -110,10 +109,6 @@ class MainActivity : ComponentActivity() {
     // --- movies and series
     private class VodNow(val key: String, val title: String, val icon: String)
     private var mode = HOME                          // the page that is open
-    private var vGroups: List<Group> = emptyList()
-    private var vGroup = ""
-    private var vPaged: Paged<Vod>? = null
-    private var conts: List<Resume>? = null          // non-null while "Continue watching" is the open section
     private var vodNow: VodNow? = null
 
     // --- home and search rows
@@ -121,6 +116,7 @@ class MainActivity : ComponentActivity() {
         class Live(val ch: Ch) : Card()
         class Title(val v: Vod) : Card()
         class Cont(val r: Resume) : Card()
+        class Action(val label: String, val hint: String, val run: () -> Unit) : Card()
     }
     private inner class RowData(val title: String, val posters: Boolean, val total: Int, val load: (Int, Int) -> List<Card>) {
         val adapter = CardAdapter(this)
@@ -130,7 +126,6 @@ class MainActivity : ComponentActivity() {
     private var searchText = ""
 
     private val liveLayout by lazy { LinearLayoutManager(this) }
-    private val gridLayout by lazy { GridLayoutManager(this, 5) }
     private val savePos = object : Runnable {
         override fun run() { saveVodPos(); ui.postDelayed(this, 10_000) }
     }
@@ -232,7 +227,6 @@ class MainActivity : ComponentActivity() {
         channelsRv.itemAnimator = null
         channelsRv.setHasFixedSize(true)
         channelsRv.recycledViewPool.setMaxRecycledViews(0, 24)
-        channelsRv.recycledViewPool.setMaxRecycledViews(1, 40)
         channelsRv.setItemViewCacheSize(4)
         channelsRv.adapter = gridAdapter
         rowsRv.layoutManager = LinearLayoutManager(this)
@@ -326,7 +320,6 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
         paged?.close()
-        vPaged?.close()
         engine.release()
         super.onDestroy()
     }
@@ -476,12 +469,12 @@ class MainActivity : ComponentActivity() {
             lp.width = ViewGroup.LayoutParams.MATCH_PARENT; lp.height = ViewGroup.LayoutParams.MATCH_PARENT
             lp.gravity = Gravity.NO_GRAVITY; lp.setMargins(0, 0, 0, 0)
         } else {
-            lp.width = dp(288); lp.height = dp(162)
-            lp.gravity = Gravity.TOP or Gravity.END; lp.setMargins(0, dp(10), dp(12), 0)
+            lp.width = dp(224); lp.height = dp(126)
+            lp.gravity = Gravity.TOP or Gravity.END; lp.setMargins(0, dp(8), dp(12), 0)
         }
         playerView.layoutParams = lp
         playerView.visibility = if (fullScreen || preview) View.VISIBLE else View.INVISIBLE
-        header.setPadding(0, dp(14), if (preview) dp(300) else 0, 0)
+        header.setPadding(0, dp(12), if (preview) dp(236) else 0, 0)
     }
 
     private fun showPanel() {
@@ -506,7 +499,6 @@ class MainActivity : ComponentActivity() {
     private val freeLists = Runnable {
         if (panel.visibility != View.VISIBLE) {
             paged?.drop()
-            vPaged?.drop()
             for (r in rows) r.paged.drop()
             (application as App).dropLogos()
         }
@@ -519,7 +511,7 @@ class MainActivity : ComponentActivity() {
         findViewById<View>(R.id.navMovies).isActivated = p == MOVIES
         findViewById<View>(R.id.navSeries).isActivated = p == SERIES
         findViewById<View>(R.id.navSearch).isActivated = p == SEARCH
-        val list = p == GUIDE || p == MOVIES || p == SERIES
+        val list = p == GUIDE
         searchBox.visibility = if (p == SEARCH) View.VISIBLE else View.GONE
         groupsRv.visibility = if (list) View.VISIBLE else View.GONE
         timeHeader.visibility = if (p == GUIDE) View.VISIBLE else View.GONE
@@ -529,19 +521,13 @@ class MainActivity : ComponentActivity() {
         groupsAdapter.notifyDataSetChanged()
         when (p) {
             GUIDE -> {
-                if (channelsRv.adapter !== gridAdapter) { channelsRv.adapter = null; channelsRv.layoutManager = liveLayout; channelsRv.adapter = gridAdapter }
                 current?.let { headerFor(it, null) } ?: setHeader("Live TV", "", "")
                 applyFilter(focus)
             }
             MOVIES, SERIES -> {
-                // As many columns as fit roughly 125dp posters.
-                gridLayout.spanCount = ((resources.configuration.screenWidthDp - 180) / 125).coerceIn(2, 8)
-                if (channelsRv.adapter !== vodAdapter) { channelsRv.adapter = null; channelsRv.layoutManager = gridLayout; channelsRv.adapter = vodAdapter }
                 setHeader(kindName(p), "", "")
+                buildVodRows(p, focus)
                 lifecycleScope.launch {
-                    loadVodGroups()
-                    applyVodFilter()
-                    if (focus) focusFirst(channelsRv)
                     // First visit: nothing stored yet, so fetch the section list and ask what to load.
                     val acct = Account.load(prefs)
                     val stored = io { db.vodCount(p, Filter.All) }
@@ -572,6 +558,7 @@ class MainActivity : ComponentActivity() {
         when (mode) {
             GUIDE -> paged?.refresh()
             HOME -> buildHome(false)
+            MOVIES, SERIES -> buildVodRows(mode, false)
         }
     }
 
@@ -588,7 +575,7 @@ class MainActivity : ComponentActivity() {
         rowsAdapter.notifyDataSetChanged()
         rowsRv.scrollToPosition(0)
         empty.text = emptyText
-        empty.visibility = if (list.isEmpty() && (mode == HOME || mode == SEARCH)) View.VISIBLE else View.GONE
+        empty.visibility = if (list.isEmpty() && mode != GUIDE) View.VISIBLE else View.GONE
         if (focus && list.isNotEmpty()) rowsRv.postDelayed({
             if (panel.visibility == View.VISIBLE && !rowsRv.hasFocus()) rowsRv.requestFocus()
         }, 150)
@@ -615,6 +602,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Movies or Series: every section you loaded is its own row, side by side titles, scrolling left to right. */
+    private fun buildVodRows(kind: Int, focus: Boolean) {
+        rowsJob?.cancel()
+        rowsJob = lifecycleScope.launch {
+            val acct = Account.load(prefs)
+            val list = io {
+                val out = ArrayList<RowData>()
+                val cont = db.resumes(kindPrefix(kind), 40)
+                if (cont.isNotEmpty()) out.add(RowData("Continue watching", true, cont.size) { o, l -> cont.drop(o).take(l).map { Card.Cont(it) } })
+                val counts = db.vodCounts(kind)
+                for (c in db.vcats(kind, true)) (counts[c.id] ?: 0).let { if (it > 0) out.add(vodRow(c.name, kind, Filter.InCat(c.id), it)) }
+                if (acct != null) {
+                    val action: List<Card> = listOf(Card.Action("Choose sections", "Add or remove ${kindName(kind).lowercase()} sections and reload the list.") { updateVod(kind) })
+                    out.add(RowData("More", false, 1) { o, l -> action.drop(o).take(l) })
+                }
+                out
+            }
+            if (mode == kind) setRows(list, "${kindName(kind)} come from a provider login. Add one in Settings.", focus)
+        }
+    }
+
     private fun buildSearch(focusFirst: Boolean) {
         val q = searchText
         rowsJob?.cancel()
@@ -631,7 +639,7 @@ class MainActivity : ComponentActivity() {
             setRows(
                 list,
                 if (q.length < 2) "Type at least two letters."
-                else "Nothing you have loaded matches \"$q\". Search covers the sections you ticked; add more in Settings (live TV) or with \"$UPDATE\" in Movies and Series.",
+                else "Nothing you have loaded matches \"$q\". Search covers the sections you ticked; add more in Settings (live TV) or with \"Choose sections\" at the bottom of Movies and Series.",
                 focusFirst,
             )
         }
@@ -659,7 +667,7 @@ class MainActivity : ComponentActivity() {
         override fun onBindViewHolder(h: RowHolder, position: Int) {
             val r = rows[position]
             h.title.text = r.title
-            h.list.layoutParams.height = dp(if (r.posters) 222 else 156)
+            h.list.layoutParams.height = dp(if (r.posters) 186 else 136)
             if (h.list.adapter !== r.adapter) h.list.adapter = r.adapter
         }
     }
@@ -685,6 +693,7 @@ class MainActivity : ComponentActivity() {
                     is Card.Live -> play(c.ch, -1)
                     is Card.Title -> openVod(c.v)
                     is Card.Cont -> playVod(c.r.key, c.r.title, c.r.icon, c.r.pos)
+                    is Card.Action -> c.run()
                     null -> {}
                 }
             }
@@ -716,6 +725,7 @@ class MainActivity : ComponentActivity() {
                     h.progress.progress = if (c.r.dur > 0) (c.r.pos * 1000 / c.r.dur).toInt() else 0
                     h.progress.visibility = View.VISIBLE
                 }
+                is Card.Action -> { icon = null; h.title.text = c.label; h.now?.text = c.hint; h.progress.visibility = View.INVISIBLE }
                 null -> { icon = null; h.title.text = "…"; h.now?.text = ""; h.progress.visibility = View.INVISIBLE }
             }
             if (icon != h.shown || icon == null) { h.image.load(icon?.ifBlank { null }); h.shown = icon }
@@ -728,6 +738,7 @@ class MainActivity : ComponentActivity() {
             is Card.Live -> headerFor(c.ch, null)
             is Card.Title -> setHeader(c.v.name, listOf(if (c.v.kind == MOVIES) "Movie" else "Series", c.v.year, if (c.v.rating.isNotEmpty()) "★ ${c.v.rating}" else "").filter { it.isNotEmpty() }.joinToString("  ·  "), "Press OK for details.")
             is Card.Cont -> setHeader(c.r.title, "Resume at ${clock(c.r.pos)}" + (if (c.r.dur > 0) " of ${clock(c.r.dur)}" else ""), "Press OK to carry on watching.")
+            is Card.Action -> setHeader(c.label, "", c.hint)
         }
     }
 
@@ -799,19 +810,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun selectGroup(g: Group, clicked: Boolean) {
-        if (mode == MOVIES || mode == SERIES) {
-            if (g.label == UPDATE) { if (clicked) updateVod(mode); return }
-            if (g.label == vGroup) return
-            vGroup = g.label
-        } else {
-            if (g.label == group) return
-            group = g.label
-        }
+        if (g.label == group) return
+        group = g.label
         for (i in 0 until groupsRv.childCount) {
             val v = groupsRv.getChildAt(i)
             v.isActivated = v.tag == g.label
         }
-        if (mode == GUIDE) applyFilter() else applyVodFilter()
+        applyFilter()
     }
 
     private fun toggleFavorite(ch: Ch) {
@@ -1102,45 +1107,6 @@ class MainActivity : ComponentActivity() {
 
     private fun kindPrefix(kind: Int) = if (kind == 1) "movie/" else "series/"
 
-    private suspend fun loadVodGroups() {
-        val kind = mode
-        val cats = io { db.vcats(kind, enabledOnly = true) }
-        vGroups = listOf(Group(CONT, Filter.Fav), Group("All ${kindName(kind).lowercase()}", Filter.All)) +
-            cats.map { Group(it.name, Filter.InCat(it.id)) } + Group(UPDATE, Filter.All)
-        if (vGroups.none { it.label == vGroup } || vGroup == UPDATE) vGroup = vGroups[1].label
-        groupsAdapter.notifyDataSetChanged()
-    }
-
-    private fun applyVodFilter() {
-        val kind = mode
-        if (kind == 0) return
-        val f = if (query.isNotEmpty()) Filter.Search(query) else vGroups.firstOrNull { it.label == vGroup }?.filter ?: Filter.All
-        filterJob?.cancel()
-        filterJob = lifecycleScope.launch {
-            vPaged?.close()
-            val total: Int
-            if (f is Filter.Fav) {
-                val list = io { db.resumes(kindPrefix(kind), 60) }
-                conts = list; vPaged = null; total = list.size
-            } else {
-                total = io { db.vodCount(kind, f) }
-                conts = null
-                vPaged = Paged(lifecycleScope, total, { off, lim -> db.vodPage(kind, f, off, lim) }) { from, n ->
-                    ui.post { if (mode == kind) vodAdapter.notifyItemRangeChanged(from, n, TICK) }
-                }
-            }
-            vodAdapter.notifyDataSetChanged()
-            channelsRv.scrollToPosition(0)
-            empty.text = when {
-                Account.load(prefs) == null -> "${kindName(kind)} come from a provider login. Add one in Settings."
-                query.isNotEmpty() -> "Nothing in the ${kindName(kind).lowercase()} you have loaded matches \"$query\". Search only covers the sections you ticked. \"$UPDATE\" on the left adds more."
-                f is Filter.Fav -> "Nothing in progress. Films and episodes you start show up here."
-                else -> "Nothing loaded yet. Choose \"$UPDATE\" at the end of the row above."
-            }
-            empty.visibility = if (total == 0) View.VISIBLE else View.GONE
-        }
-    }
-
     /** Fetch the provider's section list for films or series, let the user pick, then load the catalogue. */
     private fun updateVod(kind: Int) {
         val acct = Account.load(prefs)
@@ -1167,7 +1133,7 @@ class MainActivity : ComponentActivity() {
         if (!quiet) say("Loading ${kindName(kind).lowercase()}…", sticky = true)
         val n = slow { Sync.vod(acct, db, kind, if (quiet) { _ -> } else progress(kindName(kind))) }
         prefs.edit().putLong("vod_time_$kind", System.currentTimeMillis()).apply()
-        if (mode == kind) { loadVodGroups(); applyVodFilter() }
+        if (mode == kind) buildVodRows(kind, false)
         "%,d ${kindName(kind).lowercase()} loaded".format(n)
     }
 
@@ -1270,48 +1236,6 @@ class MainActivity : ComponentActivity() {
         showPanel()
     }
 
-    private class VodHolder(v: View) : RecyclerView.ViewHolder(v) {
-        val poster: ImageView = v.findViewById(R.id.poster)
-        val title: TextView = v.findViewById(R.id.title)
-        val progress: ProgressBar = v.findViewById(R.id.progress)
-        var vod: Vod? = null
-        var resume: Resume? = null
-        var shown: String? = null
-    }
-
-    private val vodAdapter = object : RecyclerView.Adapter<VodHolder>() {
-        override fun getItemCount() = conts?.size ?: (vPaged?.total ?: 0)
-        override fun getItemViewType(position: Int) = 1
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VodHolder {
-            val h = VodHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_vod, parent, false))
-            h.itemView.setOnClickListener {
-                val r = h.resume
-                val v = h.vod
-                if (r != null) playVod(r.key, r.title, r.icon, r.pos) else if (v != null) openVod(v)
-            }
-            h.itemView.setOnFocusChangeListener { _, has ->
-                if (has) (h.resume?.let { Card.Cont(it) } ?: h.vod?.let { Card.Title(it) })?.let { describe(it) }
-            }
-            return h
-        }
-
-        override fun onBindViewHolder(h: VodHolder, position: Int, payloads: MutableList<Any>) = onBindViewHolder(h, position)
-
-        override fun onBindViewHolder(h: VodHolder, position: Int) {
-            val r = conts?.getOrNull(position)
-            val v = if (conts == null) vPaged?.peek(position) else null
-            h.resume = r
-            h.vod = v
-            val icon = r?.icon ?: v?.icon
-            h.title.text = r?.title ?: v?.name ?: "…"
-            if (icon != h.shown || icon == null) { h.poster.load(icon?.ifBlank { null }); h.shown = icon }
-            if (r != null && r.dur > 0) {
-                h.progress.progress = (r.pos * 1000 / r.dur).toInt()
-                h.progress.visibility = View.VISIBLE
-            } else h.progress.visibility = View.INVISIBLE
-        }
-    }
 
     // ---------------------------------------------------------------- settings
 
@@ -1424,7 +1348,7 @@ class MainActivity : ComponentActivity() {
     private class Holder(v: View) : RecyclerView.ViewHolder(v)
 
     private val groupsAdapter = object : RecyclerView.Adapter<Holder>() {
-        private fun list() = when (mode) { GUIDE -> groups; MOVIES, SERIES -> vGroups; else -> emptyList() }
+        private fun list() = if (mode == GUIDE) groups else emptyList()
         override fun getItemCount() = list().size
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
             Holder(LayoutInflater.from(parent.context).inflate(R.layout.item_group, parent, false))
@@ -1434,7 +1358,7 @@ class MainActivity : ComponentActivity() {
             val tv = h.itemView as TextView
             tv.text = g.label
             tv.tag = g.label
-            tv.isActivated = g.label == (if (mode == GUIDE) group else vGroup)
+            tv.isActivated = g.label == group
             tv.setOnClickListener { selectGroup(g, true) }
         }
     }

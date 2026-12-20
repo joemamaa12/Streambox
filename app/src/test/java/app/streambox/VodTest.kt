@@ -194,33 +194,41 @@ class VodTest {
         list.findViewHolderForAdapterPosition(0)!!.itemView.findViewById<View>(R.id.chan).performLongClick(); settle()
         assertEquals(1, db.count(Filter.Fav))
 
-        // Movies: sections as chips, poster grid, details, resume
-        a.findViewById<View>(R.id.navMovies).performClick(); settle(); lay(list); lay(chips, 780, 40)
-        assertEquals(20_003, list.adapter!!.itemCount)
-        assertEquals(2 + 6 + 1, chips.adapter!!.itemCount)                   // continue, all, 6 sections, update
-        assertEquals("Film number 1", list.getChildAt(0).findViewById<TextView>(R.id.title).text.toString())
-        assertTrue("several posters per row", list.getChildAt(1).left > list.getChildAt(0).left)
-        val before = live(); var peak = before
-        for (pos in 0 until 20_000 step 53) { list.scrollToPosition(pos); list.measure(View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY)); list.layout(0, 0, 780, 360); ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS); if (pos % 5300 == 0) peak = maxOf(peak, live()) }
+        // Movies: every loaded section is its own left-to-right row
+        a.findViewById<View>(R.id.navMovies).performClick(); settle()
+        assertEquals(View.VISIBLE, rows.visibility); assertEquals(View.GONE, list.visibility); assertEquals(View.GONE, chips.visibility)
+        val mt = rowTitles()
+        assertEquals(listOf("Continue watching", "Films 1", "Films 2", "Films 3", "Films 4", "Films 5", "Films 6", "More"), mt)
+        assertEquals("Film number 60", card(1, 0).findViewById<TextView>(R.id.title).text.toString())     // first film of section 1
+        val row2 = run { rows.scrollToPosition(2); lay(rows); rows.findViewHolderForAdapterPosition(2)!!.itemView.findViewById<RecyclerView>(R.id.rowList) }
+        assertEquals(db.vodCount(1, Filter.InCat("2")), row2.adapter!!.itemCount)
+        val before = live(); var peak = before                                // fling one row end to end
+        for (pos in 0 until row2.adapter!!.itemCount step 23) { row2.scrollToPosition(pos); lay(rows, 780, 360); ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS); if (pos % 690 == 0) peak = maxOf(peak, live()) }
         settle(8); peak = maxOf(peak, live())
-        println("POSTER GRID fling through 20,000 films: extra memory at worst %.1f MB".format(peak - before))
+        println("ROW fling through %,d films: extra memory at worst %.1f MB".format(row2.adapter!!.itemCount, peak - before))
         assertTrue(peak - before < 6)
-        list.scrollToPosition(0); lay(list)
-        list.getChildAt(1).performClick(); settle()                          // "Film number 2", which has a saved position
+        row2.scrollToPosition(0); lay(rows)
+        val film2 = card(2, 1)                                               // "Film number 61"? section 2 holds 1, 61, 121...; find number 2's section instead
+        assertEquals("Film number 2", card(3, 0).findViewById<TextView>(R.id.title).text.toString())
+        card(3, 0).performClick(); settle()                                  // "Film number 2", which has a saved position
         val d = ShadowAlertDialog.getLatestAlertDialog()!!
         assertEquals("Resume 20:34", d.findViewById<TextView>(R.id.play).text.toString())
         assertTrue(d.findViewById<TextView>(R.id.meta).text.contains("90 min"))
         d.findViewById<View>(R.id.play).performClick(); settle()
         assertEquals(View.GONE, panel.visibility)
         key(KeyEvent.KEYCODE_DPAD_RIGHT); key(KeyEvent.KEYCODE_DPAD_CENTER)
-        a.onBackPressedDispatcher.onBackPressed(); settle()                  // Back from a film returns to the movie grid
-        assertEquals(View.VISIBLE, panel.visibility); lay(list)
-        assertEquals(20_003, list.adapter!!.itemCount)
+        a.onBackPressedDispatcher.onBackPressed(); settle()                  // Back from a film returns to the movie rows
+        assertEquals(View.VISIBLE, panel.visibility)
+        assertEquals("Continue watching", rowTitles()[0])
+        assertEquals("Film number 2", card(0, 0).findViewById<TextView>(R.id.title).text.toString())
+        assertEquals("Choose sections", card(7, 0).findViewById<TextView>(R.id.name).text.toString())
 
-        // Series: episode list with saved position
-        a.findViewById<View>(R.id.navSeries).performClick(); settle(); lay(list)
-        assertEquals(30_000, list.adapter!!.itemCount)
-        list.getChildAt(0).performClick(); settle()
+        // Series: rows too; episode list with saved position
+        a.findViewById<View>(R.id.navSeries).performClick(); settle()
+        val st = rowTitles()
+        assertEquals("Continue watching", st[0]); assertEquals(1 + 20 + 1, st.size)
+        val show1 = (1..20).first { r -> card(r, 0).findViewById<TextView>(R.id.title).text.toString() == "Show 1" }
+        card(show1, 0).performClick(); settle()
         val eps = ShadowAlertDialog.getLatestAlertDialog()!!.findViewById<ListView>(R.id.episodes)
         assertEquals(3, eps.adapter.count)
         assertTrue(eps.adapter.getItem(1).toString().contains("Second") && eps.adapter.getItem(1).toString().contains("▸ 10:00"))

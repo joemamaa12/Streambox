@@ -48,6 +48,19 @@
             </LinearLayout>
 
             <TextView
+                android:id="@+id/navSearch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:background="@drawable/row_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="11dp"
+                android:text="Search"
+                android:textColor="#FFFFFF"
+                android:textSize="16sp" />
+
+            <TextView
                 android:id="@+id/navHome"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -99,19 +112,6 @@
                 android:textColor="#FFFFFF"
                 android:textSize="16sp" />
 
-            <TextView
-                android:id="@+id/navSearch"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="2dp"
-                android:background="@drawable/row_bg"
-                android:clickable="true"
-                android:focusable="true"
-                android:padding="11dp"
-                android:text="Search"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp" />
-
             <View
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
@@ -143,7 +143,7 @@
             <LinearLayout
                 android:id="@+id/header"
                 android:layout_width="match_parent"
-                android:layout_height="178dp"
+                android:layout_height="138dp"
                 android:orientation="vertical"
                 android:paddingTop="14dp">
 
@@ -154,7 +154,7 @@
                     android:ellipsize="end"
                     android:singleLine="true"
                     android:textColor="#FFFFFF"
-                    android:textSize="24sp"
+                    android:textSize="22sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -173,7 +173,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:ellipsize="end"
-                    android:maxLines="4"
+                    android:maxLines="2"
                     android:textColor="#C8FFFFFF"
                     android:textSize="13sp" />
             </LinearLayout>
