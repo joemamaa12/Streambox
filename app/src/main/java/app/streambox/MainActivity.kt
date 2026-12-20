@@ -529,21 +529,26 @@ class MainActivity : ComponentActivity() {
         val acct = Account.load(prefs)!!
         val firstTime = io { db.categories(false).isEmpty() }
         val cats = io {
-            db.saveCategories(Sync.categories(acct), defaultEnabled = true)
+            db.saveCategories(Sync.categories(acct), defaultEnabled = false)
             db.categories(false)
         }
         status.visibility = View.GONE
-        pickSections(cats, if (firstTime) "Pick the live TV sections you want" else "Live TV sections to load") { ids ->
+        pickSections(0, cats, if (firstTime) "Pick the live TV sections you want" else "Live TV sections to load") { ids ->
             io { db.setEnabled(ids) }
             syncChannels(quiet = false)
         }
         null
     }
 
-    private fun pickSections(cats: List<Cat>, title: String, onSave: suspend (Set<String>) -> Unit) {
+    /**
+     * [which] is 0 for live TV, 1 for movies, 2 for series. Until a choice has been saved for it,
+     * every section starts unticked, so you tick the few you want instead of unticking hundreds.
+     */
+    private fun pickSections(which: Int, cats: List<Cat>, title: String, onSave: suspend (Set<String>) -> Unit) {
         if (cats.isEmpty()) { toast("The provider sent no sections"); return }
+        val chosenBefore = prefs.getBoolean("picked_$which", false)
         val names = cats.map { it.name }.toTypedArray()
-        val checked = BooleanArray(cats.size) { cats[it].enabled }
+        val checked = BooleanArray(cats.size) { chosenBefore && cats[it].enabled }
         val d = AlertDialog.Builder(this)
             .setTitle("$title (${cats.size})")
             .setMultiChoiceItems(names, checked) { _, i, on -> checked[i] = on }
@@ -560,6 +565,7 @@ class MainActivity : ComponentActivity() {
             val ids = cats.filterIndexed { i, _ -> checked[i] }.mapTo(HashSet()) { it.id }
             if (ids.isEmpty()) { toast("Pick at least one section"); return@setOnClickListener }
             d.dismiss()
+            prefs.edit().putBoolean("picked_$which", true).apply()
             lifecycleScope.launch {
                 syncJob?.join()
                 onSave(ids)
@@ -718,11 +724,11 @@ class MainActivity : ComponentActivity() {
         sync(false) {
             say("Getting ${kindName(kind).lowercase()} sections…", sticky = true)
             val cats = io {
-                db.saveVcats(kind, Sync.vodCategories(acct, kind), defaultEnabled = true)
+                db.saveVcats(kind, Sync.vodCategories(acct, kind), defaultEnabled = false)
                 db.vcats(kind, false)
             }
             status.visibility = View.GONE
-            pickSections(cats, "${kindName(kind)} sections to load") { ids ->
+            pickSections(kind, cats, "${kindName(kind)} sections to load") { ids ->
                 io { db.setVcatsEnabled(kind, ids) }
                 syncVod(kind, quiet = false)
             }
@@ -949,7 +955,7 @@ class MainActivity : ComponentActivity() {
             lifecycleScope.launch {
                 val cats = io { db.categories(false) }
                 if (Account.load(prefs) == null || cats.isEmpty()) toast("Log in to a provider first")
-                else pickSections(cats, "Live TV sections to load") { ids -> io { db.setEnabled(ids) }; syncChannels(quiet = false) }
+                else pickSections(0, cats, "Live TV sections to load") { ids -> io { db.setEnabled(ids) }; syncChannels(quiet = false) }
             }
         }
         v.findViewById<View>(R.id.m3uLoad).setOnClickListener {
