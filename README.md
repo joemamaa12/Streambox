@@ -23,3 +23,11 @@ a 210,000-entry guide, and a connection counter for channel changes).
 - `Sync.kt` - network clients, provider login, streamed importers (JSON, M3U, XMLTV)
 - `Engine.kt` - the player: one connection at a time, reconnects, buffering; logo cache; paged list
 - `MainActivity.kt` - screens (Home rows, Live TV time grid, Movies, Series, Search), remote keys, settings, catch-up
+
+## Signing (needed for updates to install over the old version)
+Every published build is signed with one key. Android only installs an update over an existing
+app when the signature matches, so a build made with a different key forces an uninstall first.
+The key is NOT in this repository. To build an update that installs cleanly, put the saved key
+file at `~/.android/debug.keystore` before building (store password `android`, alias
+`androiddebugkey`, key password `android`), then run `./gradlew assembleRelease`.
+After publishing a new `Lantern.apk`, raise `versionCode` in `version.json` so installed copies offer it.
