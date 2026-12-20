@@ -58,7 +58,7 @@ sealed class Filter {
  * Lists read it one page at a time. A re-sync writes a new "generation" next to the old
  * rows and swaps when it finishes, so a failed download never wipes what you had.
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 6) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 7) {
 
     @Volatile private var chGen = 0L
     @Volatile private var epgGen = 0L
@@ -109,9 +109,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 6) {
             db.execSQL("ALTER TABLE channels ADD COLUMN simple TEXT NOT NULL DEFAULT ''")
             db.execSQL("CREATE INDEX ch_simple_num ON channels(simple, num)")
         }
-        // Version 4 introduced the simple sections, 5 added "Local", 6 narrowed Local to the Seattle area:
+        // Version 4 introduced the simple sections, 5 added "Local", 6 and 7 narrowed Local to the Seattle line-up:
         // channels loaded by an older version are sorted (again) once, right here, so nothing has to be reloaded.
-        if (old < 6) resort(db)
+        if (old < 7) resort(db)
     }
 
     private fun resort(db: SQLiteDatabase) {

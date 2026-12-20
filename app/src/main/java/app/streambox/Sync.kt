@@ -171,8 +171,11 @@ object Sections {
     // Local means the Seattle area only: its place names and its stations' call signs. A bare "FOX 13" or
     // "ABC 7" is NOT enough (other cities have those too), and neither is a provider pack that just says "local".
     private val LOCAL = Regex(
-        """seattle|tacoma|northwest|puget|\bpnw\b|spokane|everett|bellevue|olympia|""" +
-            """\b(komo|kiro|kcpq|kcts|kstw|kzjo|kuns|kunp|kwpx|kbtc|ktbw|kffv|kwdk|kvos|q13)\b|\bking ?5\b|\bking-tv\b|\bkong ?(6|16)\b|\bkong-tv\b"""
+        // places in the Seattle market
+        """seattle|tacoma|northwest|puget|\bpnw\b|everett|bellevue|olympia|king county|cascade pbs|""" +
+            // every station on the Seattle broadcast and cable-only line-up, by call sign or name
+            """\b(komo|kiro|kcpq|kcts|kstw|kzjo|kuns|kunp|kwpx|kbtc|ktbw|kffv|kwdk|kvos|kbcb|cbut|tvw|uwtv|tvsea|q13)\b|""" +
+            """\bking ?5\b|\bking-tv\b|\bkong ?(6|16)\b|\bkong-tv\b"""
     )
 
     private fun match(t: String): String? = when {
