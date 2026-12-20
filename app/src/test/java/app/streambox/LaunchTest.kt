@@ -64,8 +64,13 @@ class LaunchTest {
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)); settle()
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)); settle()
         assertEquals(View.VISIBLE, a.findViewById<View>(R.id.panel).visibility)
-        a.findViewById<EditText>(R.id.search).setText("chan 49"); settle(); settle()
-        assertEquals(11, chans.adapter!!.itemCount)                         // 49, 490..499
+        // Back from the list while a channel plays returns to the picture, it does not ask to exit
+        a.onBackPressedDispatcher.onBackPressed(); settle()
+        assertEquals(View.GONE, a.findViewById<View>(R.id.panel).visibility)
+        assertFalse(a.isFinishing)
+        a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)); settle()
+        a.findViewById<EditText>(R.id.search).setText("49 CHAN"); settle(); settle()
+        assertEquals(15, chans.adapter!!.itemCount)                         // 49, 149, 249, 349, 449, 490..499
         a.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU)); settle()
         assertNotNull(ShadowAlertDialog.getLatestAlertDialog())
         Robolectric.buildActivity(MainActivity::class.java).setup().get(); settle()        // relaunch resumes last channel

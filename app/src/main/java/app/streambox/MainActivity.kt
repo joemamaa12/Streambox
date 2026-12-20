@@ -89,6 +89,14 @@ class MainActivity : ComponentActivity() {
     private var vodNow: VodNow? = null
     private lateinit var playerView: PlayerView
     private lateinit var touch: View
+    private lateinit var searchBox: EditText
+
+    /** Empties the search box without triggering a search (used when changing tab or section). */
+    private fun clearSearch() {
+        searchJob?.cancel()
+        query = ""
+        if (searchBox.text.isNotEmpty()) searchBox.setText("")
+    }
     private val liveLayout by lazy { LinearLayoutManager(this) }
     private val gridLayout by lazy { androidx.recyclerview.widget.GridLayoutManager(this, 4) }
     private val savePos = object : Runnable {
@@ -185,11 +193,22 @@ class MainActivity : ComponentActivity() {
         findViewById<View>(R.id.modeMovies).setOnClickListener { setMode(1) }
         findViewById<View>(R.id.modeSeries).setOnClickListener { setMode(2) }
         findViewById<View>(R.id.modeLive).isActivated = true
-        findViewById<EditText>(R.id.search).addTextChangedListener(object : TextWatcher {
+        searchBox = findViewById(R.id.search)
+        searchBox.setOnEditorActionListener { v, _, _ ->
+            // Search/Done on the keyboard: close it and jump to the first result.
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+            searchJob?.cancel()
+            applyFilter()
+            channelsRv.postDelayed({ channelsRv.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus() }, 400)
+            true
+        }
+        searchBox.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
-                query = s?.toString()?.trim() ?: ""
+                val q = s?.toString()?.trim() ?: ""
+                if (q == query) return
+                query = q
                 searchJob?.cancel()
                 searchJob = lifecycleScope.launch { delay(300); applyFilter() }   // wait for typing to pause
             }
@@ -209,7 +228,8 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this) {
             when {
                 vodNow != null && panel.visibility != View.VISIBLE -> exitVod(save = true)
-                panel.visibility != View.VISIBLE -> showPanel()
+                // In the list with something playing behind it: Back returns to the picture.
+                panel.visibility == View.VISIBLE && engine.active -> { hidePanel(); current?.let { showBanner(it, it.now, it.next) } }
                 System.currentTimeMillis() - lastBack < 2500 -> finish()
                 else -> { lastBack = System.currentTimeMillis(); toast("Press back again to exit") }
             }
@@ -445,6 +465,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun selectGroup(g: Group, clicked: Boolean) {
+        if (clicked && g.label != UPDATE) clearSearch()   // choosing a section leaves the search behind
         if (mode != 0) {
             if (g.label == UPDATE) { if (clicked) updateVod(mode); return }
             if (g.label == vGroup && query.isEmpty()) return
@@ -657,6 +678,7 @@ class MainActivity : ComponentActivity() {
 
     private fun setMode(m: Int) {
         if (m == mode) return
+        clearSearch()                 // a search belongs to the tab it was typed in
         mode = m
         findViewById<View>(R.id.modeLive).isActivated = m == 0
         findViewById<View>(R.id.modeMovies).isActivated = m == 1
@@ -713,7 +735,7 @@ class MainActivity : ComponentActivity() {
             channelsRv.scrollToPosition(0)
             empty.text = when {
                 Account.load(prefs) == null -> "${kindName(kind)} come from a provider login. Add one in Settings."
-                query.isNotEmpty() -> "Nothing matches \"$query\"."
+                query.isNotEmpty() -> "Nothing in the ${kindName(kind).lowercase()} you have loaded matches \"$query\". Search only covers the sections you ticked. \"$UPDATE\" on the left adds more."
                 f is Filter.Fav -> "Nothing in progress. Films and episodes you start show up here."
                 else -> "Nothing loaded yet. Choose \"$UPDATE\" on the left."
             }

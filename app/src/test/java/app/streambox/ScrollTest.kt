@@ -119,7 +119,7 @@ class ScrollTest {
         lm.scrollToPositionWithOffset(100, 0); lay(); settle(10); lay()
         assertEquals("Programme 0 of channel 101", chans.getChildAt(0).findViewById<TextView>(R.id.now).text.toString())
         a.findViewById<android.widget.EditText>(R.id.search).setText("channel 4999"); settle(25)
-        assertEquals(11, chans.adapter!!.itemCount)
+        assertEquals(15, chans.adapter!!.itemCount)     // 4999, 14999 ... 44999 and 49990..49999
         a.findViewById<android.widget.EditText>(R.id.search).setText(""); settle(25)
 
         // --- 4. watching full screen: 300 channel changes, then 300 more. Memory must not creep up with use.

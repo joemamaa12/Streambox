@@ -94,7 +94,7 @@ class VodTest {
         assertEquals(20_003, db.vodCount(1, Filter.All)); assertEquals(30_000, db.vodCount(2, Filter.All))
         val page = db.vodPage(1, Filter.InCat("3"), 0, 60)
         assertEquals("Film number 2", page[0].name); assertEquals("mkv", page[0].ext); assertEquals("", page[0].rating)
-        assertEquals("7.4", db.vodPage(1, Filter.Search("number 62 "), 0, 5).firstOrNull()?.rating ?: db.vodPage(1, Filter.Search("Film number 123"), 0, 5)[0].rating)
+        assertEquals("7.4", db.vodPage(1, Filter.Search("123 film"), 0, 5)[0].rating)      // "Film number 123", words in any order
         assertEquals("2019", db.vodPage(2, Filter.All, 0, 5)[0].year)
         assertEquals(20_003, Sync.vod(acct, db, 1) {}); assertEquals(20_003, db.vodCount(1, Filter.All))   // re-sync replaces, no doubles
 
@@ -151,8 +151,19 @@ class VodTest {
         // search, then series with its episode list
         a.findViewById<EditText>(R.id.search).setText("number 1999"); settle()
         assertEquals(db.vodCount(1, Filter.Search("number 1999")), grid.adapter!!.itemCount)
-        a.findViewById<EditText>(R.id.search).setText(""); settle()
+        // switching tab empties the box and shows the whole series list
         a.findViewById<View>(R.id.modeSeries).performClick(); settle(); lay(); lay()
+        assertEquals("", a.findViewById<EditText>(R.id.search).text.toString())
+        assertEquals(30_000, grid.adapter!!.itemCount)
+        // series search: words in any order, any case
+        a.findViewById<EditText>(R.id.search).setText("1234 SHOW"); settle(); lay()
+        assertEquals(db.vodCount(2, Filter.Search("show 1234")), grid.adapter!!.itemCount)
+        assertTrue(grid.adapter!!.itemCount in 1..20)
+        assertEquals("Show 1234", grid.getChildAt(0).findViewById<TextView>(R.id.title).text.toString())
+        a.findViewById<EditText>(R.id.search).setText("zzzz"); settle()
+        assertEquals(0, grid.adapter!!.itemCount)
+        assertTrue(a.findViewById<TextView>(R.id.empty).text.contains("sections you ticked"))
+        a.findViewById<EditText>(R.id.search).setText(""); settle(); lay(); lay()
         assertEquals(30_000, grid.adapter!!.itemCount)
         grid.getChildAt(0).performClick(); settle()
         val sd = ShadowAlertDialog.getLatestAlertDialog()!!

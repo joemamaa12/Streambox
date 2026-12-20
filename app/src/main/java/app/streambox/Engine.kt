@@ -50,6 +50,7 @@ class App : Application(), ImageLoaderFactory {
 
 /** What to play: the same stream on each known server address (first = preferred). */
 const val STREAM_BUFFER_BYTES = 24 * 1024 * 1024
+const val STREAM_HARD_LIMIT_BYTES = 64 * 1024 * 1024
 const val LOGO_CACHE_BYTES = 6 * 1024 * 1024
 
 class Playback(val urls: List<String>, val live: Boolean, val hls: Boolean, val guessHls: Boolean, val ua: String?, val ref: String?, val label: String, var startAt: Long = 0)
@@ -64,6 +65,7 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
 
     private val ui = Handler(Looper.getMainLooper())
     private val http = OkHttpDataSource.Factory(Net.stream as Call.Factory)
+    private val allocator = androidx.media3.exoplayer.upstream.DefaultAllocator(true, androidx.media3.common.C.DEFAULT_BUFFER_SEGMENT_SIZE)
 
     val player: ExoPlayer = ExoPlayer.Builder(
         ctx,
@@ -74,11 +76,14 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
     )
         .setLoadControl(
             DefaultLoadControl.Builder()
-                // min 15 s / max 30 s held, start after 0.7 s, resume after a stall at 1.5 s
-                .setBufferDurationsMs(15_000, 30_000, 700, 1_500)
-                // ...but never more than 24 MB of stream in memory, whatever the bitrate (a 4K channel just holds fewer seconds)
+                .setAllocator(allocator)
+                // Start after 1 s of video, resume after a stall at 2.5 s, hold 10-20 s when the stream allows it.
+                .setBufferDurationsMs(10_000, 20_000, 1_000, 2_500)
+                // The 24 MB figure is a target, and TIME wins over it. With size winning, a channel that reached
+                // the size limit was told to "play now" with almost nothing buffered and could never refill:
+                // it twitched forever until you left and came back. The watchdog below is the hard memory limit instead.
                 .setTargetBufferBytes(STREAM_BUFFER_BYTES)
-                .setPrioritizeTimeOverSizeThresholds(false)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(0, false)
                 .build()
         )
@@ -94,11 +99,56 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
 
     private val retry = Runnable { cur?.let { closeSockets(); open(it) } }
 
+    // --- watchdog: does by itself what "leave the channel and come back" does by hand
+    private val stalls = ArrayDeque<Long>()
+    private var wasReady = false
+    private var bufferingSince = 0L
+    private var lastRestart = 0L
+    var restarts = 0
+        private set
+    private val watch = object : Runnable {
+        override fun run() {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (cur != null && opened) {
+                when {
+                    allocator.totalBytesAllocated > STREAM_HARD_LIMIT_BYTES -> restart(now)          // memory ceiling
+                    bufferingSince > 0 && player.playWhenReady && now - bufferingSince > 12_000 -> restart(now)   // stuck loading
+                }
+            }
+            ui.postDelayed(this, 2_000)
+        }
+    }
+
+    private fun restart(now: Long) {
+        val p = cur ?: return
+        if (now - lastRestart < 15_000) return
+        lastRestart = now
+        restarts++
+        stalls.clear(); wasReady = false; bufferingSince = 0
+        if (!p.live && player.currentPosition > 0) p.startAt = player.currentPosition
+        onStatus("Reconnecting…", true)
+        ui.removeCallbacks(retry)
+        val t = ++token
+        player.stop()
+        player.clearMediaItems()
+        opened = false
+        awaitClosed(t, 0)
+    }
+
     init {
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                if (state == Player.STATE_BUFFERING) onStatus("Loading…", true)
-                if (state == Player.STATE_READY) { attempt = 0; onStatus(null, false) }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (state == Player.STATE_BUFFERING) {
+                    onStatus("Loading…", true)
+                    if (bufferingSince == 0L) bufferingSince = now
+                    if (wasReady) {                       // a stall in the middle of playing
+                        stalls.addLast(now)
+                        while (stalls.isNotEmpty() && now - stalls.first() > 20_000) stalls.removeFirst()
+                        if (stalls.size >= 4) restart(now)   // four stalls in 20 s = stuck stutter, start the stream afresh
+                    }
+                }
+                if (state == Player.STATE_READY) { attempt = 0; wasReady = true; bufferingSince = 0; onStatus(null, false) }
                 if (state == Player.STATE_ENDED && cur?.live == false) onEnded()
             }
 
@@ -124,11 +174,16 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
                 ui.postDelayed(retry, wait)
             }
         })
+        ui.postDelayed(watch, 2_000)
     }
+
+    /** True while a channel, catch-up show or film is the current thing to play. */
+    val active get() = cur != null
 
     fun play(p: Playback) {
         val t = ++token
         cur = p
+        stalls.clear(); wasReady = false; bufferingSince = 0
         attempt = 0
         host = 0
         forceHls = false
@@ -182,6 +237,8 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
         cur?.let { if (!it.live && player.currentPosition > 0) it.startAt = player.currentPosition }
         token++
         ui.removeCallbacks(retry)
+        opened = false
+        bufferingSince = 0
         player.stop()
         closeSockets()
     }
@@ -192,6 +249,8 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
     fun stop() {
         token++
         cur = null
+        opened = false
+        bufferingSince = 0
         ui.removeCallbacks(retry)
         player.stop()
         player.clearMediaItems()

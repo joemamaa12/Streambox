@@ -137,7 +137,7 @@ class SyncTest {
         // position, search, favorites surviving a re-sync
         val some = page[30]
         assertEquals(12_030, db.position(Filter.All, some)); assertEquals(-1, db.position(Filter.Fav, some))
-        assertEquals(1, db.count(Filter.Search("Channel 4242 ")))
+        assertEquals(5, db.count(Filter.Search("hd 4242 CHANNEL")))        // words in any order, any case: 4242, 14242 ... 44242
         assertEquals(0, db.count(Filter.Search("100%_")))
         db.setFav(some, true); assertEquals(1, db.count(Filter.Fav))
         assertEquals(12_500, Sync.channels(acct, db) {})

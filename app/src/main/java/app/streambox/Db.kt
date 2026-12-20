@@ -259,6 +259,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
 
     // ------------------------------------------------------------------ channels
 
+    /** Search: every word typed must appear in the name, in any order ("bad breaking" finds "Breaking Bad"). */
+    private fun likeAll(q: String, args: ArrayList<String>): String {
+        val sb = StringBuilder()
+        for (word in q.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.take(6)) {
+            args.add("%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+            sb.append(" AND name LIKE ? ESCAPE '\\'")
+        }
+        return sb.toString()
+    }
+
     private val cols = "id,num,name,key,url,stream_id,cat,logo,epg_id,archive,fav,ua,ref"
 
     private fun row(c: Cursor) = Ch(
@@ -271,10 +281,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
         is Filter.All -> "gen=$chGen"
         is Filter.Fav -> "gen=$chGen AND fav=1"
         is Filter.InCat -> { args.add(f.id); "gen=$chGen AND cat=?" }
-        is Filter.Search -> {
-            args.add("%" + f.q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
-            "gen=$chGen AND name LIKE ? ESCAPE '\\'"
-        }
+        is Filter.Search -> "gen=$chGen" + likeAll(f.q, args)
     }
 
     fun count(f: Filter): Int {
@@ -301,7 +308,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
             is Filter.All -> true
             is Filter.Fav -> ch.fav
             is Filter.InCat -> ch.cat == f.id
-            is Filter.Search -> ch.name.contains(f.q, ignoreCase = true)
+            is Filter.Search -> f.q.trim().split(Regex("\\s+")).all { ch.name.contains(it, ignoreCase = true) }
         }
         if (!inList) return -1
         val a = ArrayList<String>()
@@ -474,10 +481,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
         val base = "kind=$kind AND gen=${vodGen[kind]}"
         return when (f) {
             is Filter.InCat -> { args.add(f.id); "$base AND cat=?" }
-            is Filter.Search -> {
-                args.add("%" + f.q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
-                "$base AND name LIKE ? ESCAPE '\\'"
-            }
+            is Filter.Search -> base + likeAll(f.q, args)
             else -> base
         }
     }
