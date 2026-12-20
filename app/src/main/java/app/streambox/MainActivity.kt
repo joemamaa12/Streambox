@@ -171,6 +171,30 @@ class MainActivity : ComponentActivity() {
         try { block() } finally { android.os.Process.setThreadPriority(before) }
     }
 
+    // --- pictures wait until lists stop moving
+    private val moving = HashSet<RecyclerView>()
+    private val waiting = java.util.WeakHashMap<ImageView, String>()
+    private val settle = object : RecyclerView.OnScrollListener() {
+        override fun onScrollStateChanged(rv: RecyclerView, state: Int) {
+            if (state == RecyclerView.SCROLL_STATE_IDLE) moving.remove(rv) else moving.add(rv)
+            if (moving.isEmpty() && waiting.isNotEmpty()) {
+                val list = waiting.entries.map { it.key to it.value }
+                waiting.clear()
+                for ((iv, url) in list) if (iv.isAttachedToWindow) iv.load(url)
+            }
+        }
+    }
+
+    /**
+     * Shows a logo or poster. While any list is still scrolling the download is held back and starts the moment
+     * things stop, so holding the remote down never queues up pictures you flew past.
+     */
+    private fun picture(iv: ImageView, url: String?) {
+        val u = url?.ifBlank { null }
+        waiting.remove(iv)
+        if (u == null || moving.isEmpty()) iv.load(u) else { iv.load(null as String?); waiting[iv] = u }
+    }
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private val wide get() = resources.configuration.screenWidthDp >= 600
 
@@ -229,6 +253,8 @@ class MainActivity : ComponentActivity() {
         channelsRv.recycledViewPool.setMaxRecycledViews(0, 24)
         channelsRv.setItemViewCacheSize(4)
         channelsRv.adapter = gridAdapter
+        channelsRv.addOnScrollListener(settle)
+        rowsRv.addOnScrollListener(settle)
         rowsRv.layoutManager = LinearLayoutManager(this)
         rowsRv.itemAnimator = null
         rowsRv.adapter = rowsAdapter
@@ -500,6 +526,7 @@ class MainActivity : ComponentActivity() {
         if (panel.visibility != View.VISIBLE) {
             paged?.drop()
             for (r in rows) r.paged.drop()
+            waiting.clear(); moving.clear()
             (application as App).dropLogos()
         }
     }
@@ -661,6 +688,7 @@ class MainActivity : ComponentActivity() {
             h.list.layoutManager = LinearLayoutManager(parent.context, LinearLayoutManager.HORIZONTAL, false)
             h.list.itemAnimator = null
             h.list.setRecycledViewPool(cardPool)
+            h.list.addOnScrollListener(settle)
             h.list.setHasFixedSize(true)
             return h
         }
@@ -729,7 +757,7 @@ class MainActivity : ComponentActivity() {
                 is Card.Action -> { icon = null; h.title.text = c.label; h.now?.text = c.hint; h.progress.visibility = View.INVISIBLE }
                 null -> { icon = null; h.title.text = "…"; h.now?.text = ""; h.progress.visibility = View.INVISIBLE }
             }
-            if (icon != h.shown || icon == null) { h.image.load(icon?.ifBlank { null }); h.shown = icon }
+            if (icon != h.shown || icon == null) { picture(h.image, icon); h.shown = icon }
             if (h.itemView.isFocused && c != null) describe(c)
         }
     }
@@ -928,11 +956,11 @@ class MainActivity : ComponentActivity() {
             }
             if (ch == null) {
                 h.name.text = ""
-                if (h.shown != null) { h.logo.load(null as String?); h.shown = null }
+                if (h.shown != null) { picture(h.logo, null); h.shown = null }
                 put(t0, t1, null)
             } else {
                 h.name.text = (if (ch.fav) "★ " else "") + ch.name
-                if (h.shown != ch.logo) { h.logo.load(ch.logo.ifBlank { null }); h.shown = ch.logo }
+                if (h.shown != ch.logo) { picture(h.logo, ch.logo); h.shown = ch.logo }
                 var cursor = t0
                 for (p in ch.sched) {
                     val a = maxOf(p.start, t0)

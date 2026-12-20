@@ -53,7 +53,7 @@ object Net {
 
     /** Small pool for channel logos so a fast scroll can't open dozens of connections. */
     val images: OkHttpClient = api.newBuilder()
-        .dispatcher(Dispatcher().apply { maxRequests = 6; maxRequestsPerHost = 4 })
+        .dispatcher(Dispatcher().apply { maxRequests = 3; maxRequestsPerHost = 2 })   // pictures must never crowd out the video stream
         .build()
 
     /**

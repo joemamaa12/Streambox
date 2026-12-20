@@ -21,6 +21,7 @@ import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -29,9 +30,22 @@ import java.io.File
 class App : Application(), ImageLoaderFactory {
     val db by lazy { Db(this) }
 
-    /** Logos: a fixed 6 MB at most (well under 15% of the app's memory), decoded at on-screen size, 16-bit when there is no transparency. */
+    /**
+     * Two background-priority threads do all picture downloading and decoding. Posters are big files; without
+     * this, a fast scroll through Movies could take the processor and the connection away from the live picture.
+     */
+    private val pictureThreads = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "pictures").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+
+    /** Logos and posters: 16 MB at most, decoded at on-screen size, 16-bit when there is no transparency. */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient(Net.images)
+        .fetcherDispatcher(pictureThreads)
+        .decoderDispatcher(pictureThreads)
         .memoryCache { MemoryCache.Builder(this).maxSizeBytes(LOGO_CACHE_BYTES).build() }
         .diskCache { DiskCache.Builder().directory(File(cacheDir, "logos")).maxSizeBytes(40L * 1024 * 1024).build() }
         .components {
@@ -55,7 +69,7 @@ class App : Application(), ImageLoaderFactory {
 /** What to play: the same stream on each known server address (first = preferred). */
 const val STREAM_BUFFER_BYTES = 24 * 1024 * 1024
 const val STREAM_HARD_LIMIT_BYTES = 64 * 1024 * 1024
-const val LOGO_CACHE_BYTES = 6 * 1024 * 1024
+const val LOGO_CACHE_BYTES = 16 * 1024 * 1024
 
 class Playback(val urls: List<String>, val live: Boolean, val hls: Boolean, val guessHls: Boolean, val ua: String?, val ref: String?, val label: String, var startAt: Long = 0)
 
