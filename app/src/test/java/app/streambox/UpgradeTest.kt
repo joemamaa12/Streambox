@@ -42,8 +42,8 @@ class UpgradeTest {
         assertEquals(2, db.count(Filter.Simple("Sports"))); assertEquals(1, db.count(Filter.Simple("Local")))
         assertEquals(1, db.count(Filter.Fav)); assertEquals(1, db.count(Filter.Recent)); assertEquals(1, db.resumes("movie/", 5).size)
         db.close()
-        // a database from 3.3 (schema 4, before "Local" existed) is sorted again on first open
-        SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READWRITE).apply { execSQL("UPDATE channels SET simple='Entertainment' WHERE name LIKE 'FOX 13%'"); version = 4; close() }
+        // a database from 3.4 (schema 5, before Local was narrowed to Seattle) is sorted again on first open
+        SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READWRITE).apply { execSQL("UPDATE channels SET simple='Entertainment' WHERE name LIKE 'FOX 13%'"); version = 5; close() }
         db = Db(ctx)
         assertEquals(1, db.count(Filter.Simple("Local"))); assertEquals(7, db.count(Filter.All))
         db.close()

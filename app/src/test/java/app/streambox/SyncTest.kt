@@ -191,11 +191,15 @@ class SyncTest {
             Triple("Hallmark Movies & Mysteries", "", "Movies"), Triple("Nick Jr", "", "Kids"), Triple("Cartoon Network", "", "Kids"),
             Triple("Disney Channel", "", "Kids"), Triple("Discovery Kids", "Sports", "Kids"), Triple("Comedy Central", "", "Entertainment"),
             Triple("Nickel Mines TV", "", "Entertainment"), Triple("FOX 13 Seattle", "Local TV", "Local"), Triple("Channel 7", "US NEWS", "News"),
-            Triple("FOX 13 Seattle", "", "Local"), Triple("KOMO 4 News", "USA", "Local"), Triple("KING 5", "", "Local"), Triple("NBC 5 HD", "", "Local"),
-            Triple("ABC HD", "US | LOCALS", "Local"), Triple("Northwest Cable News", "", "Local"), Triple("KXLY-TV Spokane", "", "Local"),
+            Triple("FOX 13 Seattle", "", "Local"), Triple("KOMO 4 News", "USA", "Local"), Triple("KING 5", "", "Local"), Triple("NBC 5 HD", "", "Entertainment"),
+            Triple("ABC HD", "US | LOCALS", "Entertainment"), Triple("Northwest Cable News", "", "Local"), Triple("KXLY-TV Spokane", "", "Local"),
             Triple("Root Sports Northwest", "", "Sports"), Triple("FOX Sports 1", "", "Sports"), Triple("ABC News Live", "", "News"),
             Triple("FOX Business", "", "Entertainment"), Triple("HBO West", "", "Movies"), Triple("Kids Central", "", "Kids"), Triple("CBS Sports Network", "", "Sports"),
             Triple("Lion King TV", "", "Entertainment"), Triple("Localish", "", "Entertainment"),
+            // other cities' stations must stay out of Local
+            Triple("FOX 13 Tampa Bay", "US LOCALS", "Entertainment"), Triple("ABC 7 New York", "USA Local", "Entertainment"), Triple("FOX 13", "", "Entertainment"),
+            Triple("NBC 5 Chicago News", "Local", "News"), Triple("WABC-TV", "", "Entertainment"), Triple("KTLA 5", "", "Entertainment"),
+            Triple("FOX 13", "US | Seattle WA", "Local"), Triple("KIRO 7", "", "Local"), Triple("KCTS 9 PBS", "", "Local"), Triple("KING-TV", "", "Local"), Triple("Q13 FOX", "", "Local"),
             Triple("Arena 4", "PPV EVENTS", "Sports"), Triple("History", "Documentary", "Entertainment"), Triple("Food Network", "", "Entertainment"),
         )) assertEquals("$name / $pack", want, Sections.of(name, pack))
         fun t(s: String) = java.time.ZonedDateTime.parse(s).toInstant().toEpochMilli()

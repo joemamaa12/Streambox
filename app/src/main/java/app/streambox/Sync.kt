@@ -168,18 +168,17 @@ object Sections {
     private val NEWS = Regex("""\b(cnn|msnbc|cnbc|hln|oan|newsmax|bloomberg|weather|cspan|c-span|euronews)\b|news|noticias|jazeera""")
     private val MOVIES = Regex("""\b(hbo|tcm|mgm|epix|starz|encore|cine|amc)\b|movie|cinema|cinemax|film|showtime|flix""")
 
-    // Local stations: the word itself, Seattle-area place names and station names, a network followed by its
-    // channel number ("FOX 13", "ABC 7"), or a broadcast call sign with its suffix ("KXLY-TV").
+    // Local means the Seattle area only: its place names and its stations' call signs. A bare "FOX 13" or
+    // "ABC 7" is NOT enough (other cities have those too), and neither is a provider pack that just says "local".
     private val LOCAL = Regex(
-        """\blocals?\b|seattle|tacoma|northwest|puget|\bpnw\b|spokane|everett|bellevue|olympia|""" +
-            """\b(komo|kiro|kcpq|kcts|kstw|kzjo|kunp|q13)\b|\bking ?5\b|\bkong ?(tv|6|16)\b|""" +
-            """\b(abc|nbc|cbs|fox|cw|pbs|ion|mynetwork|telemundo|univision)[ -]?\d{1,2}\b|\b[kw][a-z]{3}-(tv|dt|hd|ld|cd)\b"""
+        """seattle|tacoma|northwest|puget|\bpnw\b|spokane|everett|bellevue|olympia|""" +
+            """\b(komo|kiro|kcpq|kcts|kstw|kzjo|kuns|kunp|kwpx|kbtc|ktbw|kffv|kwdk|kvos|q13)\b|\bking ?5\b|\bking-tv\b|\bkong ?(6|16)\b|\bkong-tv\b"""
     )
 
     private fun match(t: String): String? = when {
         KIDS.containsMatchIn(t) -> "Kids"
         SPORTS.containsMatchIn(t) -> "Sports"            // regional sports networks stay under Sports
-        LOCAL.containsMatchIn(t) -> "Local"              // local beats News: "FOX 13 Seattle News" is a local station
+        LOCAL.containsMatchIn(t) -> "Local"              // local beats News: "FOX 13 Seattle News" is a Seattle station
         NEWS.containsMatchIn(t) -> "News"
         MOVIES.containsMatchIn(t) -> "Movies"
         else -> null
