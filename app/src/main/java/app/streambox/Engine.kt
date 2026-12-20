@@ -52,7 +52,7 @@ class App : Application(), ImageLoaderFactory {
 const val STREAM_BUFFER_BYTES = 24 * 1024 * 1024
 const val LOGO_CACHE_BYTES = 6 * 1024 * 1024
 
-class Playback(val urls: List<String>, val live: Boolean, val hls: Boolean, val guessHls: Boolean, val ua: String?, val ref: String?, val label: String)
+class Playback(val urls: List<String>, val live: Boolean, val hls: Boolean, val guessHls: Boolean, val ua: String?, val ref: String?, val label: String, var startAt: Long = 0)
 
 /**
  * The one and only player. A channel change closes the old stream's sockets and waits until
@@ -60,7 +60,7 @@ class Playback(val urls: List<String>, val live: Boolean, val hls: Boolean, val 
  * connections from this app. Drops are retried with growing pauses and the picture surface is left alone.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
-class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, private val onPlaying: (Boolean) -> Unit) {
+class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, private val onPlaying: (Boolean) -> Unit, private val onEnded: () -> Unit = {}) {
 
     private val ui = Handler(Looper.getMainLooper())
     private val http = OkHttpDataSource.Factory(Net.stream as Call.Factory)
@@ -99,6 +99,7 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_BUFFERING) onStatus("Loading…", true)
                 if (state == Player.STATE_READY) { attempt = 0; onStatus(null, false) }
+                if (state == Player.STATE_ENDED && cur?.live == false) onEnded()
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) = onPlaying(isPlaying)
@@ -108,6 +109,7 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
                 if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                     player.seekToDefaultPosition(); player.prepare(); return
                 }
+                if (!p.live && player.currentPosition > 0) p.startAt = player.currentPosition   // a film picks up where it dropped
                 attempt++
                 // Links with no file ending are sometimes HLS: try that once, straight away.
                 if (p.guessHls && attempt == 1) { forceHls = !forceHls; ui.post(retry); return }
@@ -158,7 +160,7 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
         http.setDefaultRequestProperties(headers)
         val item = MediaItem.Builder().setUri(p.urls[host % p.urls.size])
         if (p.hls || forceHls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
-        player.setMediaItem(item.build())
+        if (!p.live && p.startAt > 0) player.setMediaItem(item.build(), p.startAt) else player.setMediaItem(item.build())
         player.prepare()
         player.playWhenReady = true
         opened = true
@@ -177,13 +179,33 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
 
     /** App left the screen: hang up so the connection is free for another device. */
     fun hangUp() {
+        cur?.let { if (!it.live && player.currentPosition > 0) it.startAt = player.currentPosition }
         token++
         ui.removeCallbacks(retry)
         player.stop()
         closeSockets()
     }
 
-    fun resume() { cur?.let { play(it) } }
+    fun resume() { cur?.let { val at = it.startAt; play(it); it.startAt = at } }
+
+    /** Stop for good (leaving a film): nothing is resumed afterwards. */
+    fun stop() {
+        token++
+        cur = null
+        ui.removeCallbacks(retry)
+        player.stop()
+        player.clearMediaItems()
+        closeSockets()
+        onStatus(null, false)
+    }
+
+    fun seekBy(ms: Long) {
+        if (cur?.live != false) return
+        val d = player.duration
+        var to = (player.currentPosition + ms).coerceAtLeast(0)
+        if (d > 0) to = to.coerceAtMost(d - 2000)
+        player.seekTo(to)
+    }
 
     fun release() {
         token++
@@ -197,18 +219,18 @@ class Engine(ctx: Context, private val onStatus: (String?, Boolean) -> Unit, pri
  * A list that knows how many rows exist but only holds the few pages near the screen.
  * Rows off screen cost nothing; a 50,000-channel section uses the same memory as a 50-channel one.
  */
-class Paged(
+class Paged<T>(
     private val scope: CoroutineScope,
     val total: Int,
-    private val load: (offset: Int, limit: Int) -> List<Ch>,
+    private val load: (offset: Int, limit: Int) -> List<T>,
     private val onLoaded: (from: Int, count: Int) -> Unit,
 ) {
     private val size = 60
-    private val pages = object : android.util.LruCache<Int, List<Ch>>(6) {}
+    private val pages = object : android.util.LruCache<Int, List<T>>(6) {}
     private val loading = HashSet<Int>()
     private var dead = false
 
-    fun peek(pos: Int): Ch? {
+    fun peek(pos: Int): T? {
         if (pos < 0 || pos >= total) return null
         val p = pos / size
         val page = pages.get(p)
@@ -256,7 +278,7 @@ class Paged(
         }
     }
 
-    suspend fun get(pos: Int): Ch? {
+    suspend fun get(pos: Int): T? {
         if (pos < 0 || pos >= total) return null
         peek(pos)?.let { return it }
         val p = pos / size

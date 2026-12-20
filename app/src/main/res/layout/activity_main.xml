@@ -106,6 +106,52 @@
                 android:textSize="18sp"
                 android:textStyle="bold" />
 
+            <TextView
+                android:id="@+id/modeLive"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/row_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="10dp"
+                android:text="Live TV"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/modeMovies"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/row_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="10dp"
+                android:text="Movies"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/modeSeries"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/row_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:padding="10dp"
+                android:text="Series"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
+                android:background="#33FFFFFF" />
+
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/groups"
                 android:layout_width="match_parent"

@@ -89,6 +89,9 @@ class Account(val hosts: List<String>, val user: String, val pass: String, val h
     fun xmltv(host: String) = "$host/xmltv.php?username=${enc(user)}&password=${enc(pass)}"
     fun live(host: String, streamId: Int) = "$host/live/$user/$pass/$streamId." + (if (hls) "m3u8" else "ts")
 
+    /** Film or episode link from a resume key such as "movie/123.mkv" or "series/456.mp4". */
+    fun vod(host: String, key: String) = "$host/${key.substringBefore('/')}/$user/$pass/${key.substringAfter('/')}"
+
     /** Catch-up link for a past programme. Providers expect the start in their own time zone. */
     fun timeshift(host: String, streamId: Int, p: Prog): String {
         val f = SimpleDateFormat("yyyy-MM-dd:HH-mm", Locale.US)
@@ -216,8 +219,8 @@ object Sync {
     }
 
     /** Section list. Tiny, so it is fine to hold in memory. */
-    fun categories(acct: Account): List<Pair<String, String>> = withHosts(acct.hosts) { host ->
-        Net.get(acct.api(host, "get_live_categories")).use { resp ->
+    fun categories(acct: Account, action: String = "get_live_categories"): List<Pair<String, String>> = withHosts(acct.hosts) { host ->
+        Net.get(acct.api(host, action)).use { resp ->
             val r = json(resp)
             val out = ArrayList<Pair<String, String>>()
             r.beginArray()
@@ -287,6 +290,159 @@ object Sync {
             }
         }.first
     }
+
+    // ------------------------------------------------------------------ movies and series
+
+    fun vodCategories(acct: Account, kind: Int) = categories(acct, if (kind == 1) "get_vod_categories" else "get_series_categories")
+
+    /** The film (kind 1) or series (kind 2) catalogue, streamed row by row into the database; switched-off sections are skipped. */
+    fun vod(acct: Account, db: Db, kind: Int, progress: (Int) -> Unit): Int {
+        val enabled = db.vcats(kind, false).filter { it.enabled }.mapTo(HashSet()) { it.id }
+        if (enabled.isEmpty()) throw Rejected("No sections are switched on")
+        return withHosts(acct.hosts) { host ->
+            val w = db.VodWriter(kind)
+            try {
+                Net.get(acct.api(host, if (kind == 1) "get_vod_streams" else "get_series")).use { resp ->
+                    val r = json(resp)
+                    var seen = 0
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        var num = 0; var name = ""; var id = 0; var icon = ""; var cat = ""; var ext = ""; var rating = ""; var year = ""
+                        r.beginObject()
+                        while (r.hasNext()) when (r.nextName()) {
+                            "num" -> num = r.int()
+                            "name" -> name = r.str() ?: ""
+                            "stream_id", "series_id" -> id = r.int()
+                            "stream_icon", "cover" -> icon = r.str() ?: ""
+                            "category_id" -> cat = r.str() ?: ""
+                            "container_extension" -> ext = r.str() ?: ""
+                            "rating" -> rating = r.str() ?: ""
+                            "year" -> r.str()?.let { if (it.isNotBlank()) year = it }
+                            "releaseDate", "release_date", "releasedate" -> r.str()?.let { if (year.isEmpty() && it.length >= 4) year = it.take(4) }
+                            else -> r.skipValue()
+                        }
+                        r.endObject()
+                        seen++
+                        if (id > 0 && cat in enabled) {
+                            w.add(id, if (num > 0) num else seen, name.trim().ifEmpty { "Untitled" }, cat, icon.trim(), ext.ifBlank { "mp4" },
+                                rating.takeIf { it.toDoubleOrNull()?.let { v -> v > 0 } == true } ?: "", year)
+                            if (w.count % 500 == 0) progress(w.count)
+                        }
+                    }
+                    r.endArray()
+                }
+                if (w.count == 0) throw Rejected("The provider sent nothing for the sections you picked")
+                w.commit()
+                w.count
+            } catch (e: Exception) {
+                w.abort()
+                throw e
+            }
+        }.first
+    }
+
+    class Episode(val id: Int, val season: Int, val num: Int, val title: String, val ext: String, val minutes: Int)
+    class Details(val plot: String, val meta: String, val ext: String?, val episodes: List<Episode>)
+
+    private fun minutes(secs: Int) = if (secs > 0) (secs + 30) / 60 else 0
+
+    /** Reads the small "info" block shared by films and series. Returns plot and a one-line summary. */
+    private fun info(r: JsonReader): Pair<String, String> {
+        if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); return "" to "" }
+        var plot = ""; var genre = ""; var date = ""; var rating = ""; var cast = ""; var secs = 0
+        r.beginObject()
+        while (r.hasNext()) when (r.nextName()) {
+            "plot", "description" -> r.str()?.let { if (plot.isEmpty()) plot = it.trim() }
+            "genre" -> genre = r.str()?.trim() ?: ""
+            "releasedate", "releaseDate", "release_date" -> r.str()?.let { if (it.length >= 4) date = it.take(4) }
+            "rating" -> r.str()?.let { v -> if ((v.toDoubleOrNull() ?: 0.0) > 0) rating = "★ $v" }
+            "cast" -> cast = r.str()?.trim() ?: ""
+            "duration_secs" -> secs = r.int()
+            else -> r.skipValue()
+        }
+        r.endObject()
+        val mins = minutes(secs)
+        val meta = listOf(date, genre, if (mins > 0) "$mins min" else "", rating).filter { it.isNotEmpty() }.joinToString("  ·  ") +
+            (if (cast.isNotEmpty()) "\nWith ${cast.take(160)}" else "")
+        return plot to meta
+    }
+
+    fun movieInfo(acct: Account, id: Int): Details = withHosts(acct.hosts) { host ->
+        Net.get(acct.api(host, "get_vod_info") + "&vod_id=$id").use { resp ->
+            val r = json(resp)
+            var pm = "" to ""
+            var ext: String? = null
+            if (r.peek() != JsonToken.BEGIN_OBJECT) return@use Details("", "", null, emptyList())
+            r.beginObject()
+            while (r.hasNext()) when (r.nextName()) {
+                "info" -> pm = info(r)
+                "movie_data" -> {
+                    if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); continue }
+                    r.beginObject()
+                    while (r.hasNext()) if (r.nextName() == "container_extension") ext = r.str() else r.skipValue()
+                    r.endObject()
+                }
+                else -> r.skipValue()
+            }
+            Details(pm.first, pm.second, ext?.takeIf { it.isNotBlank() }, emptyList())
+        }
+    }.first
+
+    fun seriesInfo(acct: Account, id: Int): Details = withHosts(acct.hosts) { host ->
+        Net.get(acct.api(host, "get_series_info") + "&series_id=$id").use { resp ->
+            val r = json(resp)
+            var pm = "" to ""
+            val eps = ArrayList<Episode>()
+            fun readSeason(seasonHint: Int) {
+                if (r.peek() != JsonToken.BEGIN_ARRAY) { r.skipValue(); return }
+                r.beginArray()
+                while (r.hasNext()) {
+                    if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); continue }
+                    var eid = 0; var num = 0; var title = ""; var ext = ""; var season = seasonHint; var secs = 0
+                    r.beginObject()
+                    while (r.hasNext()) when (r.nextName()) {
+                        "id" -> eid = r.int()
+                        "episode_num" -> num = r.int()
+                        "title" -> title = r.str() ?: ""
+                        "container_extension" -> ext = r.str() ?: ""
+                        "season" -> r.int().let { if (it > 0) season = it }
+                        "info" -> {
+                            if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); continue }
+                            r.beginObject()
+                            while (r.hasNext()) if (r.nextName() == "duration_secs") secs = r.int() else r.skipValue()
+                            r.endObject()
+                        }
+                        else -> r.skipValue()
+                    }
+                    r.endObject()
+                    if (eid > 0) eps.add(Episode(eid, season, num, title.trim(), ext.ifBlank { "mp4" }, minutes(secs)))
+                }
+                r.endArray()
+            }
+            if (r.peek() != JsonToken.BEGIN_OBJECT) return@use Details("", "", null, emptyList())
+            r.beginObject()
+            while (r.hasNext()) when (r.nextName()) {
+                "info" -> pm = info(r)
+                "episodes" -> when (r.peek()) {
+                    JsonToken.BEGIN_OBJECT -> {            // {"1": [...], "2": [...]}
+                        r.beginObject()
+                        while (r.hasNext()) readSeason(r.nextName().toIntOrNull() ?: 0)
+                        r.endObject()
+                    }
+                    JsonToken.BEGIN_ARRAY -> {             // [[...], [...]]
+                        r.beginArray()
+                        var i = 1
+                        while (r.hasNext()) readSeason(i++)
+                        r.endArray()
+                    }
+                    else -> r.skipValue()
+                }
+                else -> r.skipValue()
+            }
+            eps.sortWith(compareBy({ it.season }, { it.num }))
+            Details(pm.first, pm.second, null, eps)
+        }
+    }.first
 
     // ------------------------------------------------------------------ M3U (streamed, line by line)
 

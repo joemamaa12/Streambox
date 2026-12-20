@@ -10,6 +10,12 @@ class Prog(val start: Long, val stop: Long, val title: String, val desc: String)
 
 class Cat(val id: String, val name: String, var enabled: Boolean)
 
+/** A movie (kind 1) or a series (kind 2). [sid] is the provider's id for it. */
+class Vod(val id: Long, val kind: Int, val sid: Int, val name: String, val cat: String, val icon: String, val ext: String, val rating: String, val year: String)
+
+/** Where you stopped in a film or episode. [key] is "movie/<id>.<ext>" or "series/<episode id>.<ext>". */
+class Resume(val key: String, val title: String, val icon: String, val pos: Long, val dur: Long)
+
 class Ch(
     val id: Long,
     val num: Int,
@@ -44,10 +50,11 @@ sealed class Filter {
  * Lists read it one page at a time. A re-sync writes a new "generation" next to the old
  * rows and swaps when it finishes, so a failed download never wipes what you had.
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 1) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 2) {
 
     @Volatile private var chGen = 0L
     @Volatile private var epgGen = 0L
+    private val vodGen = LongArray(3)
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.enableWriteAheadLogging()   // lists keep reading while a sync writes
@@ -67,9 +74,23 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 1) {
         db.execSQL("CREATE INDEX pr_ch_start ON programmes(epg_id, start)")
         db.execSQL("CREATE TABLE favs(key TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL)")
+        createVod(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {}
+    private fun createVod(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE vcats(kind INTEGER NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, pos INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(kind, id))")
+        db.execSQL(
+            "CREATE TABLE vod(id INTEGER PRIMARY KEY, gen INTEGER NOT NULL, kind INTEGER NOT NULL, sid INTEGER NOT NULL, num INTEGER NOT NULL, " +
+                "name TEXT NOT NULL, cat TEXT NOT NULL, icon TEXT NOT NULL, ext TEXT NOT NULL, rating TEXT NOT NULL, year TEXT NOT NULL)"
+        )
+        db.execSQL("CREATE INDEX vod_cat_num ON vod(kind, cat, num)")
+        db.execSQL("CREATE INDEX vod_num ON vod(kind, num)")
+        db.execSQL("CREATE TABLE resume(key TEXT PRIMARY KEY, title TEXT NOT NULL, icon TEXT NOT NULL, pos INTEGER NOT NULL, dur INTEGER NOT NULL, updated INTEGER NOT NULL)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) createVod(db)
+    }
 
     override fun onOpen(db: SQLiteDatabase) {
         chGen = meta(db, "ch_gen")
@@ -77,6 +98,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 1) {
         // Leftovers from a sync that was killed half way.
         db.execSQL("DELETE FROM channels WHERE gen != $chGen")
         db.execSQL("DELETE FROM programmes WHERE gen != $epgGen")
+        for (k in 1..2) {
+            vodGen[k] = meta(db, "vod_gen_$k")
+            db.execSQL("DELETE FROM vod WHERE kind=$k AND gen != ${vodGen[k]}")
+        }
     }
 
     private fun meta(db: SQLiteDatabase, k: String): Long =
@@ -373,5 +398,123 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 1) {
             }
         }
         st.close()
+    }
+
+    // ------------------------------------------------------------------ movies and series
+
+    inner class VodWriter(private val kind: Int) {
+        private val gen = vodGen[kind] + 1
+        private val b = Batch(writableDatabase, "INSERT INTO vod(gen,kind,sid,num,name,cat,icon,ext,rating,year) VALUES(?,?,?,?,?,?,?,?,?,?)")
+        val count get() = b.total
+
+        fun add(sid: Int, num: Int, name: String, cat: String, icon: String, ext: String, rating: String, year: String) {
+            b.add { s ->
+                s.bindLong(1, gen); s.bindLong(2, kind.toLong()); s.bindLong(3, sid.toLong()); s.bindLong(4, num.toLong())
+                s.bindString(5, name); s.bindString(6, cat); s.bindString(7, icon); s.bindString(8, ext); s.bindString(9, rating); s.bindString(10, year)
+            }
+        }
+
+        fun commit() {
+            b.close()
+            writableDatabase.execSQL("INSERT OR REPLACE INTO meta(k,v) VALUES('vod_gen_$kind',$gen)")
+            vodGen[kind] = gen
+            writableDatabase.execSQL("DELETE FROM vod WHERE kind=$kind AND gen != $gen")
+        }
+
+        fun abort() {
+            b.abort()
+            writableDatabase.execSQL("DELETE FROM vod WHERE kind=$kind AND gen = $gen")
+        }
+    }
+
+    fun saveVcats(kind: Int, list: List<Pair<String, String>>, defaultEnabled: Boolean) {
+        val db = writableDatabase
+        val old = HashMap<String, Boolean>()
+        db.rawQuery("SELECT id, enabled FROM vcats WHERE kind=$kind", null).use { while (it.moveToNext()) old[it.getString(0)] = it.getInt(1) != 0 }
+        db.beginTransactionNonExclusive()
+        try {
+            db.execSQL("DELETE FROM vcats WHERE kind=$kind")
+            val st = db.compileStatement("INSERT OR REPLACE INTO vcats(kind,id,name,pos,enabled) VALUES($kind,?,?,?,?)")
+            list.forEachIndexed { i, (id, name) ->
+                st.bindString(1, id); st.bindString(2, name); st.bindLong(3, i.toLong())
+                st.bindLong(4, if (old[id] ?: defaultEnabled) 1 else 0)
+                st.executeInsert()
+            }
+            st.close()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun setVcatsEnabled(kind: Int, ids: Set<String>) {
+        val db = writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            db.execSQL("UPDATE vcats SET enabled=0 WHERE kind=$kind")
+            val st = db.compileStatement("UPDATE vcats SET enabled=1 WHERE kind=$kind AND id=?")
+            for (id in ids) { st.bindString(1, id); st.executeUpdateDelete() }
+            st.close()
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun vcats(kind: Int, enabledOnly: Boolean): List<Cat> {
+        val out = ArrayList<Cat>()
+        val where = if (enabledOnly) "AND enabled=1" else ""
+        readableDatabase.rawQuery("SELECT id,name,enabled FROM vcats WHERE kind=$kind $where ORDER BY pos", null).use {
+            while (it.moveToNext()) out.add(Cat(it.getString(0), it.getString(1), it.getInt(2) != 0))
+        }
+        return out
+    }
+
+    private fun vodWhere(kind: Int, f: Filter, args: ArrayList<String>): String {
+        val base = "kind=$kind AND gen=${vodGen[kind]}"
+        return when (f) {
+            is Filter.InCat -> { args.add(f.id); "$base AND cat=?" }
+            is Filter.Search -> {
+                args.add("%" + f.q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+                "$base AND name LIKE ? ESCAPE '\\'"
+            }
+            else -> base
+        }
+    }
+
+    fun vodCount(kind: Int, f: Filter): Int {
+        val a = ArrayList<String>()
+        return readableDatabase.rawQuery("SELECT COUNT(*) FROM vod WHERE ${vodWhere(kind, f, a)}", a.toTypedArray()).use { it.moveToFirst(); it.getInt(0) }
+    }
+
+    fun vodPage(kind: Int, f: Filter, offset: Int, limit: Int): List<Vod> {
+        val a = ArrayList<String>()
+        val out = ArrayList<Vod>(limit)
+        readableDatabase.rawQuery(
+            "SELECT id,kind,sid,name,cat,icon,ext,rating,year FROM vod WHERE ${vodWhere(kind, f, a)} ORDER BY num, id LIMIT $limit OFFSET $offset", a.toTypedArray()
+        ).use {
+            while (it.moveToNext()) out.add(Vod(it.getLong(0), it.getInt(1), it.getInt(2), it.getString(3), it.getString(4), it.getString(5), it.getString(6), it.getString(7), it.getString(8)))
+        }
+        return out
+    }
+
+    // ------------------------------------------------------------------ resume points
+
+    fun saveResume(key: String, title: String, icon: String, pos: Long, dur: Long) {
+        writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO resume(key,title,icon,pos,dur,updated) VALUES(?,?,?,?,?,?)",
+            arrayOf<Any>(key, title, icon, pos, dur, System.currentTimeMillis())
+        )
+    }
+
+    fun clearResume(key: String) = writableDatabase.execSQL("DELETE FROM resume WHERE key=?", arrayOf(key))
+
+    /** Unfinished films or episodes, most recent first. [prefix] is "movie/" or "series/". */
+    fun resumes(prefix: String, limit: Int): List<Resume> {
+        val out = ArrayList<Resume>()
+        readableDatabase.rawQuery(
+            "SELECT key,title,icon,pos,dur FROM resume WHERE key LIKE ? ORDER BY updated DESC LIMIT $limit", arrayOf("$prefix%")
+        ).use { while (it.moveToNext()) out.add(Resume(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getLong(4))) }
+        return out
     }
 }
