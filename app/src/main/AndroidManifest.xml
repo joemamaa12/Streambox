@@ -8,7 +8,7 @@
         android:allowBackup="false"
         android:banner="@drawable/banner"
         android:icon="@drawable/ic_launcher"
-        android:label="StreamBox"
+        android:label="Lantern"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
         <activity

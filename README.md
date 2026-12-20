@@ -1,4 +1,4 @@
-# StreamBox 2
+# Lantern
 
 Live TV with guide and catch-up, plus Movies and Series from a provider login.
 
@@ -9,7 +9,7 @@ sticks with very large providers. You bring your own provider login or M3U playl
 On a Fire TV Stick: install the **Downloader** app, allow it under
 Settings > My Fire TV > Developer options > Install unknown apps, then enter:
 
-    github.com/joemamaa12/streambox/raw/main/StreamBox.apk
+    github.com/joemamaa12/streambox/raw/main/Lantern.apk
 
 On a phone or Android TV, open the same link in a browser and install the file.
 

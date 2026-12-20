@@ -34,6 +34,10 @@ class App : Application(), ImageLoaderFactory {
         .okHttpClient(Net.images)
         .memoryCache { MemoryCache.Builder(this).maxSizeBytes(LOGO_CACHE_BYTES).build() }
         .diskCache { DiskCache.Builder().directory(File(cacheDir, "logos")).maxSizeBytes(40L * 1024 * 1024).build() }
+        .components {
+            // Plays the opening animation (GIF).
+            if (android.os.Build.VERSION.SDK_INT >= 28) add(coil.decode.ImageDecoderDecoder.Factory()) else add(coil.decode.GifDecoder.Factory())
+        }
         .allowRgb565(true)
         .crossfade(false)
         .respectCacheHeaders(false)

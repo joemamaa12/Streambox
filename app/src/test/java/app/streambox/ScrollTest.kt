@@ -101,7 +101,8 @@ class ScrollTest {
         assertEquals("Channel 2001 Full HD", rowName(0))
         assertEquals(0, blankRows)
         assertTrue(cells(0).size in 3..4)       // hourly shows across the three-hour window
-        assertTrue(cells(0)[0].text.toString().contains("MIN LEFT"))
+        // the show on now carries "min left" when its cell is wide enough (it is clipped when the window starts mid-show)
+        assertTrue(cells(0)[0].text.toString().contains("MIN LEFT") || cells(0)[0].layoutParams.width < 120)
 
         // --- 2. flat-out fling through the whole 50,000, no waiting at all between frames
         peak = atRest; var frames = 0

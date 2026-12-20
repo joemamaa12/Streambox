@@ -34,6 +34,7 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
+import coil.request.repeatCount
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -209,6 +210,20 @@ class MainActivity : ComponentActivity() {
         searchBox = findViewById(R.id.search)
         root.keepScreenOn = false   // only held while something is actually playing
         gridMinutes = if (wide) 180 else 60
+
+        // Opening screen: the lantern animation plays once (3 s) while the last channel is already tuning underneath.
+        findViewById<ImageView>(R.id.splash).let { splash ->
+            splash.load(R.raw.splash) {
+                repeatCount(0)
+                memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+            }
+            ui.postDelayed({
+                splash.animate().alpha(0f).setDuration(400).withEndAction {
+                    splash.visibility = View.GONE
+                    splash.setImageDrawable(null)        // the animation's frames are released straight away
+                }.start()
+            }, 3_100)
+        }
 
         groupsRv.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         groupsRv.itemAnimator = null
@@ -581,7 +596,7 @@ class MainActivity : ComponentActivity() {
 
     /** Everything in one place: channels you watch, what you were in the middle of, then live sections, movies and series. */
     private fun buildHome(focus: Boolean) {
-        if (current == null) setHeader("StreamBox", "", "")
+        if (current == null) setHeader("Lantern", "", "")
         rowsJob?.cancel()
         rowsJob = lifecycleScope.launch {
             val list = io {
@@ -738,7 +753,7 @@ class MainActivity : ComponentActivity() {
 
     private fun buildTimeHeader() {
         timeHeader.removeAllViews()
-        timeHeader.addView(TextView(this).apply { text = "CHANNEL"; textSize = 11f; setTextColor(0xFF8FC0FF.toInt()); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, 0, 0) },
+        timeHeader.addView(TextView(this).apply { text = "CHANNEL"; textSize = 11f; setTextColor(0xFF7DE8B0.toInt()); gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, 0, 0) },
             LinearLayout.LayoutParams(dp(152), ViewGroup.LayoutParams.MATCH_PARENT))
         val slot = trackWidth() * 30 / gridMinutes
         for (i in 0 until gridMinutes / 30) {

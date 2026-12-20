@@ -1,5 +1,6 @@
 <resources>
-    <color name="accent">#2D7FF9</color>
+    <color name="accent">#21E282</color>
+    <color name="focus">#12A35A</color>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:windowBackground">@android:color/black</item>
