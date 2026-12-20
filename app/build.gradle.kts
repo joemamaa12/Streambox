@@ -9,8 +9,8 @@ android {
         applicationId = "app.streambox"
         minSdk = 21
         targetSdk = 34
-        versionCode = 10
-        versionName = "3.2"
+        versionCode = 11
+        versionName = "3.3"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a") }
     }
     buildTypes {

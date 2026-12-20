@@ -429,7 +429,7 @@ class MainActivity : ComponentActivity() {
                 else -> ""
             }
         } else {
-            nowTv.text = groups.firstOrNull { (it.filter as? Filter.InCat)?.id == ch.cat }?.label ?: ""
+            nowTv.text = ch.simple
             nextTv.text = ""
             bar.visibility = View.GONE
         }
@@ -595,7 +595,8 @@ class MainActivity : ComponentActivity() {
                 db.count(Filter.All).let { if (it > 0) out.add(liveRow("Live now", Filter.All, it)) }
                 for (c in db.vcats(MOVIES, true).take(6)) db.vodCount(MOVIES, Filter.InCat(c.id)).let { if (it > 0) out.add(vodRow("Movies  ·  ${c.name}", MOVIES, Filter.InCat(c.id), it)) }
                 for (c in db.vcats(SERIES, true).take(6)) db.vodCount(SERIES, Filter.InCat(c.id)).let { if (it > 0) out.add(vodRow("Series  ·  ${c.name}", SERIES, Filter.InCat(c.id), it)) }
-                for (c in db.categories(true).take(5)) db.count(Filter.InCat(c.id)).let { if (it > 0) out.add(liveRow("Live  ·  ${c.name}", Filter.InCat(c.id), it)) }
+                val sections = db.sectionCounts()
+                for (name in Sections.ALL) (sections[name] ?: 0).let { if (it > 0) out.add(liveRow("Live  ·  $name", Filter.Simple(name), it)) }
                 out
             }
             if (mode == HOME) setRows(list, "Nothing loaded yet. Open Settings and log in to your provider or add a playlist link.", focus)
@@ -748,8 +749,10 @@ class MainActivity : ComponentActivity() {
 
     /** Re-reads sections and the channel list from the database (after start-up or a sync). */
     private suspend fun reloadLists() {
-        val cats = io { db.categories(enabledOnly = true) }
-        groups = listOf(Group(ALL, Filter.All), Group(FAV, Filter.Fav), Group(RECENT, Filter.Recent)) + cats.map { Group(it.name, Filter.InCat(it.id)) }
+        // Five plain sections instead of the provider's hundreds of packs.
+        val counts = io { db.sectionCounts() }
+        groups = listOf(Group(ALL, Filter.All), Group(FAV, Filter.Fav), Group(RECENT, Filter.Recent)) +
+            Sections.ALL.filter { (counts[it] ?: 0) > 0 }.map { Group(it, Filter.Simple(it)) }
         if (groups.none { it.label == group }) group = ALL
         hasChannels = io { db.count(Filter.All) } > 0
         // The channel list always exists (Up/Down while watching steps through it), whichever page is open.

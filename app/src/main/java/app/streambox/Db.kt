@@ -32,6 +32,8 @@ class Ch(
     var fav: Boolean,
     val ua: String?,
     val ref: String?,
+    /** One of the five simple sections ("News", "Sports", ...), worked out once when the channel was loaded. */
+    val simple: String = "",
 ) {
     var now: Prog? = null
     var next: Prog? = null
@@ -46,6 +48,8 @@ sealed class Filter {
     /** Channels watched lately, most recent first. */
     object Recent : Filter()
     class InCat(val id: String) : Filter()
+    /** One of the five simple live sections. */
+    class Simple(val name: String) : Filter()
     class Search(val q: String) : Filter()
 }
 
@@ -54,7 +58,7 @@ sealed class Filter {
  * Lists read it one page at a time. A re-sync writes a new "generation" next to the old
  * rows and swaps when it finishes, so a failed download never wipes what you had.
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 4) {
 
     @Volatile private var chGen = 0L
     @Volatile private var epgGen = 0L
@@ -69,8 +73,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
         db.execSQL(
             "CREATE TABLE channels(id INTEGER PRIMARY KEY, gen INTEGER NOT NULL, num INTEGER NOT NULL, name TEXT NOT NULL, " +
                 "key TEXT NOT NULL, url TEXT NOT NULL, stream_id INTEGER NOT NULL, cat TEXT NOT NULL, logo TEXT NOT NULL, " +
-                "epg_id TEXT NOT NULL, archive INTEGER NOT NULL, fav INTEGER NOT NULL DEFAULT 0, ua TEXT, ref TEXT)"
+                "epg_id TEXT NOT NULL, archive INTEGER NOT NULL, fav INTEGER NOT NULL DEFAULT 0, ua TEXT, ref TEXT, simple TEXT NOT NULL DEFAULT '')"
         )
+        db.execSQL("CREATE INDEX ch_simple_num ON channels(simple, num)")
         db.execSQL("CREATE INDEX ch_cat_num ON channels(cat, num)")
         db.execSQL("CREATE INDEX ch_num ON channels(num)")
         db.execSQL("CREATE INDEX ch_key ON channels(key)")
@@ -100,6 +105,22 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) createVod(db)
         if (old < 3) createRecents(db)
+        if (old < 4) {
+            // Channels loaded by an older version get sorted into the simple sections once, right here.
+            db.execSQL("ALTER TABLE channels ADD COLUMN simple TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE INDEX ch_simple_num ON channels(simple, num)")
+            val catNames = HashMap<String, String>()
+            db.rawQuery("SELECT id, name FROM categories", null).use { while (it.moveToNext()) catNames[it.getString(0)] = it.getString(1) }
+            val st = db.compileStatement("UPDATE channels SET simple=? WHERE id=?")
+            db.rawQuery("SELECT id, name, cat FROM channels", null).use {
+                while (it.moveToNext()) {
+                    st.bindString(1, Sections.of(it.getString(1), catNames[it.getString(2)] ?: it.getString(2)))
+                    st.bindLong(2, it.getLong(0))
+                    st.executeUpdateDelete()
+                }
+            }
+            st.close()
+        }
     }
 
     override fun onOpen(db: SQLiteDatabase) {
@@ -155,17 +176,18 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
         private val gen = chGen + 1
         private val b = Batch(
             writableDatabase,
-            "INSERT INTO channels(gen,num,name,key,url,stream_id,cat,logo,epg_id,archive,ua,ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO channels(gen,num,name,key,url,stream_id,cat,logo,epg_id,archive,ua,ref,simple) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
         )
         val count get() = b.total
 
-        fun add(num: Int, name: String, key: String, url: String, streamId: Int, cat: String, logo: String, epgId: String, archive: Int, ua: String?, ref: String?) {
+        fun add(num: Int, name: String, key: String, url: String, streamId: Int, cat: String, logo: String, epgId: String, archive: Int, ua: String?, ref: String?, simple: String) {
             b.add { s ->
                 s.bindLong(1, gen); s.bindLong(2, num.toLong()); s.bindString(3, name); s.bindString(4, key)
                 s.bindString(5, url); s.bindLong(6, streamId.toLong()); s.bindString(7, cat); s.bindString(8, logo)
                 s.bindString(9, epgId); s.bindLong(10, archive.toLong())
                 if (ua != null) s.bindString(11, ua)
                 if (ref != null) s.bindString(12, ref)
+                s.bindString(13, simple)
             }
         }
 
@@ -279,12 +301,12 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
         return sb.toString()
     }
 
-    private val cols = "id,num,name,key,url,stream_id,cat,logo,epg_id,archive,fav,ua,ref"
+    private val cols = "id,num,name,key,url,stream_id,cat,logo,epg_id,archive,fav,ua,ref,simple"
 
     private fun row(c: Cursor) = Ch(
         c.getLong(0), c.getInt(1), c.getString(2), c.getString(3), c.getString(4), c.getInt(5), c.getString(6),
         c.getString(7), c.getString(8), c.getInt(9), c.getInt(10) != 0,
-        if (c.isNull(11)) null else c.getString(11), if (c.isNull(12)) null else c.getString(12),
+        if (c.isNull(11)) null else c.getString(11), if (c.isNull(12)) null else c.getString(12), c.getString(13),
     )
 
     private fun where(f: Filter, args: ArrayList<String>): String = when (f) {
@@ -292,6 +314,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
         is Filter.Fav -> "gen=$chGen AND fav=1"
         is Filter.Recent -> "gen=$chGen AND key IN (SELECT key FROM recents)"
         is Filter.InCat -> { args.add(f.id); "gen=$chGen AND cat=?" }
+        is Filter.Simple -> { args.add(f.name); "gen=$chGen AND simple=?" }
         is Filter.Search -> "gen=$chGen" + likeAll(f.q, args)
     }
 
@@ -345,6 +368,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
             is Filter.Fav -> ch.fav
             is Filter.Recent -> false
             is Filter.InCat -> ch.cat == f.id
+            is Filter.Simple -> ch.simple == f.name
             is Filter.Search -> f.q.trim().split(Regex("\\s+")).all { ch.name.contains(it, ignoreCase = true) }
         }
         if (!inList) return -1
@@ -353,6 +377,15 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "streambox.db", null, 3) {
         return readableDatabase.rawQuery(
             "SELECT COUNT(*) FROM channels WHERE $w AND (num < ${ch.num} OR (num = ${ch.num} AND id < ${ch.id}))", a.toTypedArray()
         ).use { it.moveToFirst(); it.getInt(0) }
+    }
+
+    /** How many channels each simple section holds. */
+    fun sectionCounts(): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        readableDatabase.rawQuery("SELECT simple, COUNT(*) FROM channels WHERE gen=$chGen GROUP BY simple", null).use {
+            while (it.moveToNext()) out[it.getString(0)] = it.getInt(1)
+        }
+        return out
     }
 
     fun byKey(key: String): Ch? =

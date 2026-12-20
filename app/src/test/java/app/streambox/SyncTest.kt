@@ -180,6 +180,19 @@ class SyncTest {
         assertEquals("VLC/3", rows[1].ua); assertEquals("Sports", rows[1].cat)
         assertEquals("http://s.x/3", rows[2].url); assertEquals("Foo", rows[2].ua); assertEquals("http://r/", rows[2].ref)
         assertEquals(listOf("News, Local", "Sports", "Other"), db.categories(true).map { it.name })
+        // one-time sorting into the five simple sections
+        assertEquals(listOf("News", "Sports", "Entertainment"), rows.map { it.simple })
+        assertEquals(mapOf("News" to 1, "Sports" to 1, "Entertainment" to 1), db.sectionCounts())
+        assertEquals(1, db.count(Filter.Simple("Sports"))); assertEquals(0, db.position(Filter.Simple("Sports"), rows[1]))
+        for ((name, pack, want) in listOf(
+            Triple("ESPN 2 HD", "US | Entertainment", "Sports"), Triple("Sky Sports News", "UK", "Sports"), Triple("NFL RedZone", "", "Sports"),
+            Triple("beIN 1", "", "Sports"), Triple("FOX News Channel", "USA", "News"), Triple("CNN", "", "News"), Triple("BBC World News", "", "News"),
+            Triple("The Weather Channel", "", "News"), Triple("HBO 2 East", "", "Movies"), Triple("Sky Cinema Action", "", "Movies"),
+            Triple("Hallmark Movies & Mysteries", "", "Movies"), Triple("Nick Jr", "", "Kids"), Triple("Cartoon Network", "", "Kids"),
+            Triple("Disney Channel", "", "Kids"), Triple("Discovery Kids", "Sports", "Kids"), Triple("Comedy Central", "", "Entertainment"),
+            Triple("Nickel Mines TV", "", "Entertainment"), Triple("FOX 13 Seattle", "Local TV", "Entertainment"), Triple("Channel 7", "US NEWS", "News"),
+            Triple("Arena 4", "PPV EVENTS", "Sports"), Triple("History", "Documentary", "Entertainment"), Triple("Food Network", "", "Entertainment"),
+        )) assertEquals("$name / $pack", want, Sections.of(name, pack))
         fun t(s: String) = java.time.ZonedDateTime.parse(s).toInstant().toEpochMilli()
         assertEquals(t("2026-12-15T17:00:00Z"), Sync.parseTime("20261215180000 +0100"))
         assertEquals(t("2027-01-01T04:30:00Z"), Sync.parseTime("20261231203000 -0800"))

@@ -155,6 +155,31 @@ class Account(val hosts: List<String>, val user: String, val pass: String, val h
     }
 }
 
+/**
+ * Sorts a channel into one of five plain sections from its name and the provider's pack name.
+ * Done once, when channels are loaded, so the guide never has to think about it again.
+ */
+object Sections {
+    val ALL = listOf("News", "Sports", "Movies", "Kids", "Entertainment")
+
+    // Whole words (short names that would otherwise match inside other words) and plain fragments.
+    private val KIDS = Regex("""\b(kids?|nick|jr|junior|toons?|baby|disney|boomerang|cbeebies|cbbc)\b|cartoon|nickelodeon|toonami|infantil""")
+    private val SPORTS = Regex("""\b(nfl|nba|mlb|nhl|ufc|wwe|aew|f1|ppv|golf|tennis|soccer|football|futbol|boxing|cricket|rugby|racing|nascar|motogp|fight|tudn|dazn|bein|fs1|fs2|sec|acc|league|liga|redzone|olympics?)\b|sport|espn|deportes|wrestling""")
+    private val NEWS = Regex("""\b(cnn|msnbc|cnbc|hln|oan|newsmax|bloomberg|weather|cspan|c-span|euronews)\b|news|noticias|jazeera""")
+    private val MOVIES = Regex("""\b(hbo|tcm|mgm|epix|starz|encore|cine|amc)\b|movie|cinema|cinemax|film|showtime|flix""")
+
+    private fun match(t: String): String? = when {
+        KIDS.containsMatchIn(t) -> "Kids"
+        SPORTS.containsMatchIn(t) -> "Sports"
+        NEWS.containsMatchIn(t) -> "News"
+        MOVIES.containsMatchIn(t) -> "Movies"
+        else -> null
+    }
+
+    /** The channel's own name decides first; the provider's pack name is the fallback; everything else is Entertainment. */
+    fun of(name: String, pack: String): String = match(name.lowercase()) ?: match(pack.lowercase()) ?: "Entertainment"
+}
+
 class LoginInfo(val status: String, val expires: Long, val maxConnections: Int, val tz: String?)
 
 object Sync {
@@ -263,7 +288,9 @@ object Sync {
      * at a time, and channels in switched-off sections are never stored at all.
      */
     fun channels(acct: Account, db: Db, progress: (Int) -> Unit): Int {
-        val enabled = db.categories(false).filter { it.enabled }.mapTo(HashSet()) { it.id }
+        val cats = db.categories(false)
+        val enabled = cats.filter { it.enabled }.mapTo(HashSet()) { it.id }
+        val packName = cats.associate { it.id to it.name }
         if (enabled.isEmpty()) throw Rejected("No sections are switched on")
         return withHosts(acct.hosts) { host ->
             val w = db.ChannelWriter()
@@ -292,6 +319,7 @@ object Sync {
                             w.add(
                                 if (num > 0) num else seen, name.trim().ifEmpty { "Channel $id" }, "x:$id", "", id, cat, icon.trim(),
                                 epg.trim().lowercase(), if (arch == 1) archDays.coerceAtLeast(1) else 0, null, null,
+                                Sections.of(name, packName[cat] ?: ""),
                             )
                             if (w.count % 500 == 0) progress(w.count)
                         }
@@ -523,6 +551,7 @@ object Sync {
                             w.add(
                                 a["tvg-chno"]?.toIntOrNull() ?: (w.count + 1), n, url, url, 0, g, a["tvg-logo"] ?: a["logo"] ?: "",
                                 (a["tvg-id"] ?: "").lowercase(), 0, if (pending) ua else null, if (pending) ref else null,
+                                Sections.of(n, g),
                             )
                             if (w.count % 500 == 0) progress(w.count)
                         }
