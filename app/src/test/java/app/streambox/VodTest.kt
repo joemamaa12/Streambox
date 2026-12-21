@@ -279,6 +279,16 @@ class VodTest {
         assertEquals(View.GONE, nextBox.visibility); assertEquals(View.VISIBLE, panel.visibility)
         app.getSharedPreferences("streambox", Context.MODE_PRIVATE).edit().putBoolean("autoplay", true).commit()
 
+        // Settings has a section picker for movies and for series as well as live TV
+        key(KeyEvent.KEYCODE_MENU)
+        val sd = ShadowAlertDialog.getLatestAlertDialog()!!
+        assertEquals("Live TV sections", sd.findViewById<TextView>(R.id.xCats).text.toString())
+        sd.findViewById<View>(R.id.xCatsMovies).performClick(); settle(); settle()
+        val pick = ShadowAlertDialog.getLatestAlertDialog() as android.app.AlertDialog
+        assertTrue(org.robolectric.Shadows.shadowOf(pick).title.toString().startsWith("Movies sections to load (60)"))
+        assertEquals(60, pick.listView.count)
+        pick.getButton(android.app.AlertDialog.BUTTON_NEGATIVE).performClick(); settle()
+
         // Search: one box for channels, movies and series
         a.findViewById<View>(R.id.navSearch).performClick(); settle()
         assertEquals(View.VISIBLE, a.findViewById<View>(R.id.search).visibility)

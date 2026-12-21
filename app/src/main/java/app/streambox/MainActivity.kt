@@ -333,19 +333,41 @@ class MainActivity : ComponentActivity() {
             }
             // Opens straight into live TV on the last channel, like a television does.
             if (last != null) play(last, -1) else showPanel()
-            if (canRefresh && now - prefs.getLong("ch_time", 0) > 24 * HOUR) syncChannels(quiet = true)
-            else if (now - prefs.getLong("epg_time", 0) > 12 * HOUR) syncGuide(quiet = true)
-            // Once a day, quietly see whether a newer Lantern is out.
-            delay(8_000)
-            if (System.currentTimeMillis() - prefs.getLong("upd_checked", 0) > 24 * HOUR) checkUpdate(manual = false)
+            autoRefresh()
         }
     }
 
     override fun onStart() {
         super.onStart()
         ui.post(tick)
-        if (started) engine.resume()
+        if (started) { engine.resume(); autoRefresh() }
         started = true
+    }
+
+    private var lastAuto = 0L
+
+    /**
+     * Keeps everything current without being asked: live channels, movies and series once a day, the guide
+     * twice a day, and a daily look for a newer Lantern. Runs at start-up and every time you come back to the
+     * app, one job after another, quietly and at background priority.
+     */
+    private fun autoRefresh() {
+        val now = System.currentTimeMillis()
+        if (now - lastAuto < 10 * 60_000L) return
+        lastAuto = now
+        lifecycleScope.launch {
+            val acct = Account.load(prefs)
+            val canRefresh = acct != null || !prefs.getString("m3u_url", "").isNullOrBlank()
+            if (canRefresh && now - prefs.getLong("ch_time", 0) > 24 * HOUR) { syncChannels(quiet = true); syncJob?.join() }
+            else if (now - prefs.getLong("epg_time", 0) > 12 * HOUR) { syncGuide(quiet = true); syncJob?.join() }
+            // Only catalogues that were loaded at least once are refreshed; that is what "vod_time" being set means.
+            if (acct != null) for (kind in MOVIES..SERIES) {
+                val last = prefs.getLong("vod_time_$kind", 0)
+                if (last > 0 && now - last > 24 * HOUR) { syncVod(kind, quiet = true); syncJob?.join() }
+            }
+            delay(8_000)
+            if (System.currentTimeMillis() - prefs.getLong("upd_checked", 0) > 24 * HOUR) checkUpdate(manual = false)
+        }
     }
 
     override fun onStop() {
@@ -579,7 +601,7 @@ class MainActivity : ComponentActivity() {
                     val acct = Account.load(prefs)
                     val stored = io { db.vodCount(p, Filter.All) }
                     if (acct != null && stored == 0 && syncJob?.isActive != true) updateVod(p)
-                    else if (acct != null && System.currentTimeMillis() - prefs.getLong("vod_time_$p", 0) > 3 * 24 * HOUR) syncVod(p, quiet = true)
+                    else if (acct != null && System.currentTimeMillis() - prefs.getLong("vod_time_$p", 0) > 24 * HOUR) syncVod(p, quiet = true)
                 }
             }
             HOME -> buildHome(focus)
@@ -1509,6 +1531,8 @@ class MainActivity : ComponentActivity() {
                 else pickSections(0, cats, "Live TV sections to load") { ids -> io { db.setEnabled(ids) }; syncChannels(quiet = false) }
             }
         }
+        v.findViewById<View>(R.id.xCatsMovies).setOnClickListener { saveCommon(); d.dismiss(); updateVod(MOVIES) }
+        v.findViewById<View>(R.id.xCatsSeries).setOnClickListener { saveCommon(); d.dismiss(); updateVod(SERIES) }
         v.findViewById<View>(R.id.m3uLoad).setOnClickListener {
             val url = link(m3u) ?: return@setOnClickListener
             // A provider's "get.php" link carries the login, and logging in is far lighter than its giant playlist.

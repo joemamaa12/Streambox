@@ -1,5 +1,5 @@
 {
-  "versionCode": 17,
-  "versionName": "3.9",
-  "notes": "Plays the next episode automatically, with a 10 second countdown."
+  "versionCode": 18,
+  "versionName": "3.10",
+  "notes": "Movie and Series section pickers in Settings. Movies and series now refresh daily."
 }
