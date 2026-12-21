@@ -1,5 +1,5 @@
 {
-  "versionCode": 18,
-  "versionName": "3.10",
-  "notes": "Movie and Series section pickers in Settings. Movies and series now refresh daily."
+  "versionCode": 19,
+  "versionName": "3.11",
+  "notes": "Up and Down while watching now stay inside the section you picked the channel from."
 }

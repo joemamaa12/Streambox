@@ -103,7 +103,12 @@ class MainActivity : ComponentActivity() {
     private var paged: Paged<Ch>? = null
     private var hasChannels = false
     private var current: Ch? = null
-    private var currentPos = -1
+    // Up/Down while watching steps through the list the channel was picked from (a guide section, a Home row,
+    // search results), not whatever the guide happens to be showing.
+    private var zapFilter: Filter = Filter.All
+    private var zapList: Paged<Ch>? = null
+    private var zapSetup: Job? = null
+    private var currentPos = -1                      // position of the playing channel inside zapList
     private var gridStart = 0L                       // left edge of the guide's time window
     private var gridMinutes = 180
 
@@ -119,7 +124,7 @@ class MainActivity : ComponentActivity() {
 
     // --- home and search rows
     private sealed class Card {
-        class Live(val ch: Ch) : Card()
+        class Live(val ch: Ch, val from: Filter) : Card()
         class Title(val v: Vod) : Card()
         class Cont(val r: Resume) : Card()
         class Action(val label: String, val hint: String, val run: () -> Unit) : Card()
@@ -332,7 +337,7 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             // Opens straight into live TV on the last channel, like a television does.
-            if (last != null) play(last, -1) else showPanel()
+            if (last != null) play(last, -1, Filter.fromId(prefs.getString("last_list", null))) else showPanel()
             autoRefresh()
         }
     }
@@ -380,6 +385,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
         paged?.close()
+        zapList?.close()
         engine.release()
         super.onDestroy()
     }
@@ -433,15 +439,36 @@ class MainActivity : ComponentActivity() {
 
     private fun zap(step: Int) {
         if (vodNow != null) return
-        val p = paged ?: return
-        if (p.total == 0) return
-        val base = if (currentPos in 0 until p.total) currentPos else if (step > 0) -1 else 0
-        val pos = ((base + step) % p.total + p.total) % p.total
-        currentPos = pos
         zapJob?.cancel()   // holding the button only tunes the channel you land on
         zapJob = lifecycleScope.launch {
+            zapSetup?.join()
+            val p = zapList ?: return@launch
+            if (p.total == 0) return@launch
+            val base = if (currentPos in 0 until p.total) currentPos else if (step > 0) -1 else 0
+            val pos = ((base + step) % p.total + p.total) % p.total
+            currentPos = pos
             val ch = p.get(pos) ?: return@launch
-            play(ch, pos)
+            play(ch, pos, null)
+        }
+    }
+
+    /** Makes [f] the list that Up/Down steps through, and finds where [ch] sits in it. */
+    private fun setZapList(f: Filter, ch: Ch, pos: Int) {
+        // "Recent" reorders itself as you watch, so stepping through it would go in circles: use all channels instead.
+        val use = if (f is Filter.Recent) Filter.All else f
+        val same = zapList != null && use.id() == zapFilter.id()
+        zapFilter = use
+        prefs.edit().putString("last_list", use.id()).apply()
+        if (same && pos >= 0 && f !is Filter.Recent) { currentPos = pos; return }
+        currentPos = if (f is Filter.Recent) -1 else pos
+        zapSetup?.cancel()
+        zapSetup = lifecycleScope.launch {
+            val (total, found) = io { db.count(use) to db.position(use, ch) }
+            if (!same) {
+                zapList?.close()
+                zapList = Paged(lifecycleScope, total, { off, lim -> db.page(use, off, lim, System.currentTimeMillis()) }) { _, _ -> }
+            }
+            if (current?.key == ch.key) currentPos = found
         }
     }
 
@@ -456,20 +483,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun play(ch: Ch, pos: Int) {
+    /** [from] is the list the channel was picked from; null means "keep stepping through the same list" (Up/Down). */
+    private fun play(ch: Ch, pos: Int, from: Filter?) {
         endVodUi()
         current = ch
-        currentPos = pos
         prefs.edit().putString("last_key", ch.key).apply()
+        if (from != null) setZapList(from, ch, pos) else currentPos = pos
         engine.play(playbackFor(ch))
         if (panel.visibility == View.VISIBLE) hidePanel() else placePlayer(fullScreen = true)
         showBanner(ch, ch.now, ch.next)
         lifecycleScope.launch { io { db.touchRecent(ch.key) } }
-        if (pos < 0) lifecycleScope.launch {
-            val f = filter
-            val found = io { db.position(f, ch) }
-            if (current === ch && filter === f) currentPos = found
-        }
     }
 
     private fun playCatchUp(ch: Ch, p: Prog) {
@@ -567,6 +590,7 @@ class MainActivity : ComponentActivity() {
     private val freeLists = Runnable {
         if (panel.visibility != View.VISIBLE) {
             paged?.drop()
+            zapList?.drop()
             for (r in rows) r.paged.drop()
             waiting.clear(); moving.clear()
             (application as App).dropLogos()
@@ -634,7 +658,7 @@ class MainActivity : ComponentActivity() {
     // ---------------------------------------------------------------- Home and Search rows
 
     private fun liveRow(title: String, f: Filter, total: Int) =
-        RowData(title, false, total) { o, l -> db.page(f, o, l, System.currentTimeMillis()).map { Card.Live(it) } }
+        RowData(title, false, total) { o, l -> db.page(f, o, l, System.currentTimeMillis()).map { Card.Live(it, f) } }
 
     private fun vodRow(title: String, kind: Int, f: Filter, total: Int) =
         RowData(title, true, total) { o, l -> db.vodPage(kind, f, o, l).map { Card.Title(it) } }
@@ -761,7 +785,7 @@ class MainActivity : ComponentActivity() {
             val h = CardHolder(LayoutInflater.from(parent.context).inflate(if (posters) R.layout.item_poster else R.layout.item_card_live, parent, false), posters)
             h.itemView.setOnClickListener {
                 when (val c = h.card) {
-                    is Card.Live -> play(c.ch, -1)
+                    is Card.Live -> play(c.ch, -1, c.from)
                     is Card.Title -> openVod(c.v)
                     is Card.Cont -> playVod(c.r.key, c.r.title, c.r.icon, c.r.pos, sid = c.r.sid)
                     is Card.Action -> c.run()
@@ -827,6 +851,8 @@ class MainActivity : ComponentActivity() {
         hasChannels = io { db.count(Filter.All) } > 0
         // The channel list always exists (Up/Down while watching steps through it), whichever page is open.
         applyFilter(false)
+        zapList?.close(); zapList = null
+        current?.let { setZapList(zapFilter, it, -1) }
         if (panel.visibility == View.VISIBLE) showPage(mode, focus = false)
     }
 
@@ -862,7 +888,6 @@ class MainActivity : ComponentActivity() {
             paged = Paged(lifecycleScope, total, { off, lim -> db.pageGrid(f, off, lim, System.currentTimeMillis(), from, to) }) { fromRow, n ->
                 ui.post { if (mode == GUIDE) gridAdapter.notifyItemRangeChanged(fromRow, n, TICK) }
             }
-            currentPos = pos
             if (mode != GUIDE) return@launch
             buildTimeHeader()
             gridAdapter.notifyDataSetChanged()
@@ -937,7 +962,7 @@ class MainActivity : ComponentActivity() {
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): GridHolder {
             val h = GridHolder(LayoutInflater.from(parent.context).inflate(R.layout.item_grid_row, parent, false))
             // The channel cell: OK tunes in; on channels with catch-up it lists what already aired.
-            h.chan.setOnClickListener { h.ch?.let { c -> if (c.archive > 0 && c.streamId > 0) showEarlier(c) else play(c, h.bindingAdapterPosition) } }
+            h.chan.setOnClickListener { h.ch?.let { c -> if (c.archive > 0 && c.streamId > 0) showEarlier(c) else play(c, h.bindingAdapterPosition, filter) } }
             h.chan.setOnLongClickListener { h.ch?.let { toggleFavorite(it) }; true }
             h.chan.setOnFocusChangeListener { _, has -> if (has) h.ch?.let { c -> headerFor(c, null); if (c.archive > 0) hDesc.text = "Press OK to replay something that already aired.\n" + hDesc.text } }
             return h
@@ -989,7 +1014,7 @@ class MainActivity : ComponentActivity() {
                 tv.alpha = if (p == null) 0.6f else 1f
                 tv.setOnClickListener {
                     val c = h.ch ?: return@setOnClickListener
-                    if (from <= System.currentTimeMillis()) play(c, h.bindingAdapterPosition)
+                    if (from <= System.currentTimeMillis()) play(c, h.bindingAdapterPosition, filter)
                     else toast("${p?.title ?: c.name} starts at ${timeFmt.format(Date(from))}")
                 }
                 tv.setOnLongClickListener { h.ch?.let { toggleFavorite(it) }; true }

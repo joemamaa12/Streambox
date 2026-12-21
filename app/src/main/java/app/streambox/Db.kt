@@ -45,6 +45,22 @@ class Ch(
 
 /** Which slice of the channel table a list is showing. */
 sealed class Filter {
+    /** A short text form, used to tell two lists apart and to remember the last one across restarts. */
+    fun id(): String = when (this) {
+        is All -> "all"; is Fav -> "fav"; is Recent -> "recent"
+        is InCat -> "cat:$id"; is Simple -> "simple:$name"; is Search -> "search:$q"
+    }
+
+    companion object {
+        fun fromId(s: String?): Filter = when {
+            s == null -> All
+            s == "fav" -> Fav
+            s.startsWith("cat:") -> InCat(s.substring(4))
+            s.startsWith("simple:") -> Simple(s.substring(7))
+            else -> All
+        }
+    }
+
     object All : Filter()
     object Fav : Filter()
     /** Channels watched lately, most recent first. */
