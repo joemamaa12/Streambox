@@ -12,6 +12,7 @@
         android:layout_height="match_parent"
         android:background="#0E1116"
         android:clickable="true"
+        android:focusable="false"
         android:orientation="horizontal">
 
         <LinearLayout
@@ -237,6 +238,7 @@
 
     <View
         android:id="@+id/touch"
+        android:focusable="false"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
@@ -305,6 +307,7 @@
 
     <LinearLayout
         android:id="@+id/nextBox"
+        android:focusable="false"
         android:layout_width="380dp"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"

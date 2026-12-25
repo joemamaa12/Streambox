@@ -1,5 +1,1 @@
-{
-  "versionCode": 19,
-  "versionName": "3.11",
-  "notes": "Up and Down while watching now stay inside the section you picked the channel from."
-}
+{"versionCode": 20, "versionName": "3.12", "notes": "Fixes the remote getting stuck while scrolling (it used to need Back to recover)."}

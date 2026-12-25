@@ -425,6 +425,12 @@ class MainActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_CHANNEL_UP -> { zap(1); return true }
                 KeyEvent.KEYCODE_CHANNEL_DOWN -> { zap(-1); return true }
             }
+            if (panel.visibility == View.VISIBLE) {
+                when (e.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT ->
+                        if (navigate(e.keyCode)) return true
+                }
+            }
             if (panel.visibility != View.VISIBLE) {
                 when (e.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_PAGE_UP -> { zap(1); return true }
@@ -652,6 +658,131 @@ class MainActivity : ComponentActivity() {
             GUIDE -> paged?.refresh()
             HOME -> buildHome(false)
             MOVIES, SERIES -> buildVodRows(mode, false)
+        }
+    }
+
+    // ---------------------------------------------------------------- moving the highlight with the remote
+    //
+    // Inside the lists the arrows are handled here instead of being left to Android's "find the nearest thing in
+    // that direction". Android's search gives up when the next row has not scrolled into place yet, which is exactly
+    // what happens when a button is held down: the highlight then jumped out of the list or stopped responding.
+    // Here the list is scrolled first, at once, and the highlight is put on the right item every time.
+
+    private var gridCol = Long.MIN_VALUE       // the guide column being followed: MIN_VALUE = "on now", -1 = channel names, else a start time
+    private var movingRows = false             // true while the highlight is being moved up/down by us
+
+    private fun inside(v: View, group: View): Boolean {
+        var p: Any? = v
+        while (p is View) { if (p === group) return true; p = p.parent }
+        return false
+    }
+
+    private fun navigate(key: Int): Boolean {
+        val f = root.findFocus()
+        if (f == null || f === panel || f === root) {
+            // Safety net: the highlight is on nothing. Put it back on the list (or the menu) instead of ignoring the remote.
+            val list = if (mode == GUIDE) channelsRv else rowsRv
+            if (list.childCount > 0 && list.requestFocus()) return true
+            return findViewById<View>(R.id.rail).requestFocus()
+        }
+        return when {
+            mode == GUIDE && inside(f, channelsRv) -> navGrid(f, key)
+            inside(f, rowsRv) -> navRows(f, key)
+            else -> false
+        }
+    }
+
+    /** Brings adapter position [pos] of a vertical list fully on screen, without animation, and returns its row. */
+    private fun bringRow(rv: RecyclerView, pos: Int, guess: Int, down: Boolean): RecyclerView.ViewHolder? {
+        rv.stopScroll()
+        repeat(4) {
+            val h = rv.findViewHolderForAdapterPosition(pos)
+            val dy = when {
+                h == null -> if (down) guess else -guess
+                h.itemView.bottom > rv.height - rv.paddingBottom -> h.itemView.bottom - (rv.height - rv.paddingBottom)
+                h.itemView.top < rv.paddingTop -> h.itemView.top - rv.paddingTop
+                else -> return h
+            }
+            rv.scrollBy(0, dy)
+        }
+        return rv.findViewHolderForAdapterPosition(pos)
+    }
+
+    private fun navGrid(f: View, key: Int): Boolean {
+        val h = channelsRv.findContainingViewHolder(f) as? GridHolder ?: return false
+        if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            // Sideways never leaves the row: channel name, then its shows in time order.
+            val order = ArrayList<View>(); order.add(h.chan); order.addAll(h.cells.filter { it.visibility == View.VISIBLE })
+            val i = order.indexOf(f)
+            if (i < 0) return false
+            val t = if (key == KeyEvent.KEYCODE_DPAD_RIGHT) i + 1 else i - 1
+            if (t < 0) return false                     // left of the channel name: on to the menu
+            if (t < order.size) order[t].requestFocus()
+            return true
+        }
+        val pos = h.bindingAdapterPosition
+        val total = paged?.total ?: 0
+        if (pos == RecyclerView.NO_POSITION) return true
+        val down = key == KeyEvent.KEYCODE_DPAD_DOWN
+        val target = if (down) pos + 1 else pos - 1
+        if (target < 0) return false                    // above the first channel: on to the section buttons
+        if (target >= total) return true                // below the last channel: stay put
+        val th = bringRow(channelsRv, target, dp(58), down) as? GridHolder ?: return true
+        val want = if (gridCol == Long.MIN_VALUE) System.currentTimeMillis() else gridCol
+        val cells = th.cells.filter { it.visibility == View.VISIBLE }
+        val v: View = if (gridCol == -1L) th.chan
+        else cells.firstOrNull { c -> (c.tag as? LongArray)?.let { want >= it[0] && want < it[1] } == true } ?: cells.firstOrNull() ?: th.chan
+        movingRows = true
+        v.requestFocus()
+        movingRows = false
+        return true
+    }
+
+    private fun navRows(f: View, key: Int): Boolean {
+        var p = f.parent
+        while (p != null && (p !is RecyclerView || p === rowsRv)) p = p.parent
+        val list = p as? RecyclerView ?: return false                      // the left-to-right list this card sits in
+        val card = list.findContainingViewHolder(f) ?: return false
+        val i = card.bindingAdapterPosition
+        val rowHolder = rowsRv.findContainingViewHolder(list) ?: return false
+        val r = rowHolder.bindingAdapterPosition
+        if (i == RecyclerView.NO_POSITION || r == RecyclerView.NO_POSITION) return true
+        val count = list.adapter?.itemCount ?: 0
+        when (key) {
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                val right = key == KeyEvent.KEYCODE_DPAD_RIGHT
+                val t = if (right) i + 1 else i - 1
+                if (t < 0) return false                 // left of the first card: on to the menu
+                if (t >= count) return true
+                list.stopScroll()
+                repeat(4) {
+                    val h = list.findViewHolderForAdapterPosition(t)
+                    val dx = when {
+                        h == null -> if (right) f.width else -f.width
+                        h.itemView.right > list.width -> h.itemView.right - list.width
+                        h.itemView.left < 0 -> h.itemView.left
+                        else -> { h.itemView.requestFocus(); return true }
+                    }
+                    list.scrollBy(dx, 0)
+                }
+                list.findViewHolderForAdapterPosition(t)?.itemView?.requestFocus()
+                return true
+            }
+            else -> {
+                val down = key == KeyEvent.KEYCODE_DPAD_DOWN
+                val t = if (down) r + 1 else r - 1
+                if (t < 0) return mode != SEARCH        // above the first row: only the Search page has something up there (its box)
+                if (t >= rows.size) return true
+                val th = bringRow(rowsRv, t, dp(230), down) as? RowHolder ?: return true
+                // Land on the card nearest to straight above/below the one we came from.
+                var best: View? = null
+                for (k in 0 until th.list.childCount) {
+                    val c = th.list.getChildAt(k)
+                    if (best == null || Math.abs(c.left - f.left) < Math.abs(best.left - f.left)) best = c
+                }
+                if (best != null) best.requestFocus() else th.list.post { th.list.getChildAt(0)?.requestFocus() }
+                return true
+            }
         }
     }
 
@@ -964,7 +1095,7 @@ class MainActivity : ComponentActivity() {
             // The channel cell: OK tunes in; on channels with catch-up it lists what already aired.
             h.chan.setOnClickListener { h.ch?.let { c -> if (c.archive > 0 && c.streamId > 0) showEarlier(c) else play(c, h.bindingAdapterPosition, filter) } }
             h.chan.setOnLongClickListener { h.ch?.let { toggleFavorite(it) }; true }
-            h.chan.setOnFocusChangeListener { _, has -> if (has) h.ch?.let { c -> headerFor(c, null); if (c.archive > 0) hDesc.text = "Press OK to replay something that already aired.\n" + hDesc.text } }
+            h.chan.setOnFocusChangeListener { _, has -> if (has && !movingRows) gridCol = -1L; if (has) h.ch?.let { c -> headerFor(c, null); if (c.archive > 0) hDesc.text = "Press OK to replay something that already aired.\n" + hDesc.text } }
             return h
         }
 
@@ -1010,6 +1141,7 @@ class MainActivity : ComponentActivity() {
                     onNow && p != null && w >= dp(120) -> "${minLeft(p, now).uppercase()}\n$title"
                     else -> title
                 }
+                tv.tag = longArrayOf(from, to)
                 tv.isActivated = onNow && ch != null && ch.key == current?.key
                 tv.alpha = if (p == null) 0.6f else 1f
                 tv.setOnClickListener {
@@ -1018,7 +1150,12 @@ class MainActivity : ComponentActivity() {
                     else toast("${p?.title ?: c.name} starts at ${timeFmt.format(Date(from))}")
                 }
                 tv.setOnLongClickListener { h.ch?.let { toggleFavorite(it) }; true }
-                tv.setOnFocusChangeListener { _, has -> if (has) h.ch?.let { headerFor(it, p) } }
+                tv.setOnFocusChangeListener { _, has ->
+                    if (has) {
+                        if (!movingRows) gridCol = if (from <= System.currentTimeMillis()) Long.MIN_VALUE else from
+                        h.ch?.let { headerFor(it, p) }
+                    }
+                }
                 if (tv.isFocused && ch != null) headerFor(ch, p)
             }
             if (ch == null) {
